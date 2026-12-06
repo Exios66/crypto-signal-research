@@ -1,0 +1,51 @@
+# Phase 2: execution-aware strategy search on the phase-1 signals.
+# Declared before the simulator was run on any data; frozen with tag prereg-v2.
+# Plan and rationale: PREREGISTRATION_PHASE2.md.
+
+[signal]
+model = "ridge:all"              # phase-1 walk-forward predictions, unchanged
+horizons_s = [60, 300]           # which ridge (trained on that label) drives the strategy
+
+[grid]
+symbols = ["BTCUSDT", "ETHUSDT"]
+market = "futures"               # spot fees (0.10% maker and taker) are out of reach
+entry_quantiles = [0.99, 0.999, 0.9999]   # of |prediction| over all earlier out-of-sample days
+execution = ["taker", "maker_entry", "maker_both"]
+exit = ["fixed", "signal"]
+filter = ["none", "calm"]
+variant_budget = 144             # 2 x 2 x 3 x 3 x 2 x 2; the 145th is refused
+
+[execution]
+order_ttl_s = 10                 # a passive order rests this long, then is cancelled (entry)
+                                 # or replaced by a taker order (exit)
+fill_rule = "trade_through"      # primary: a passive order fills only if the market trades
+                                 # strictly through its price; "touch" is the sensitivity
+
+[exit]
+signal_max_hold_mult = 5         # signal exit: hold >= horizon, leave when side x prediction
+                                 # <= 0, at most 5 x horizon
+
+[filter]
+activity_window_s = 300          # "calm": trades in the last 300 s <= the previous day's
+                                 # median of that rolling count
+
+[fees]
+# Binance USD-M futures, regular tier (VIP 0), accessed 2026-12-06:
+# https://www.binance.com/en/support/faq/360033544231
+primary = "vip0"
+vip0 = { maker = 0.00020, taker = 0.00050 }
+vip0_bnb = { maker = 0.00018, taker = 0.00045 }  # 10% discount when fees are paid in BNB
+
+[selection]
+min_trades = 30                  # over development days, to exclude near-empty variants
+metric = "sharpe_net"            # daily net Sharpe at the primary fees, development days only
+
+[evaluation]
+baseline = { symbol = "BTCUSDT", horizon_s = 300, quantile = 0.999, execution = "taker", exit = "fixed", filter = "none" }
+bootstrap_reps = 10000
+seed = 20261207
+
+[forward]
+# Confirmatory window: days not yet published when this plan was frozen.
+start = "2026-12-06"
+days = 30
