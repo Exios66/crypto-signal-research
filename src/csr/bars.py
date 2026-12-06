@@ -4,6 +4,11 @@ Convention (used everywhere downstream): the bar stamped ``ts`` covers trades in
 ``[ts, ts + 1s)``. Its values are known at ``ts + 1s``, the end of the bar, and
 that is the moment a decision on row ``ts`` is made. Seconds with no trades are
 kept: volumes and count are 0, ``last`` and ``vwap`` carry the previous last price.
+
+A bar is ``stale`` when no trade has printed for more than ``stale_s`` seconds
+(default 60, the data-quality gap threshold) or none has printed yet. Exchange
+outages (e.g. USD-M futures, 2026-10-27 00:02:46-00:30:05 UTC) show up as runs of
+stale bars; labels whose window touches one are set to null downstream.
 """
 
 from __future__ import annotations
@@ -12,7 +17,9 @@ import datetime as dt
 
 import polars as pl
 
-BAR_COLUMNS = ["ts", "last", "vwap", "buy_vol", "sell_vol", "volume", "n_trades", "has_trade"]
+BAR_COLUMNS = ["ts", "last", "vwap", "buy_vol", "sell_vol", "volume", "n_trades", "has_trade",
+               "stale"]
+STALE_S = 60
 NS = pl.Datetime("ns", "UTC")
 
 
@@ -27,10 +34,15 @@ def one_second_bars(
     trades: pl.DataFrame,
     start: dt.datetime | None = None,
     end: dt.datetime | None = None,
+    stale_s: int = STALE_S,
+    last_trade_before: dt.datetime | None = None,
+    last_price_before: float | None = None,
 ) -> pl.DataFrame:
     """Aggregate trades (ts, price, quantity, side) to a complete 1-second grid on [start, end).
 
-    Defaults to whole UTC days covering the trades.
+    Defaults to whole UTC days covering the trades. ``last_trade_before`` is the time
+    of the last trade before ``start`` and ``last_price_before`` its price (from the
+    previous day), so the price and staleness carry across midnight.
     """
     if start is None or end is None:
         s, e = _day_bounds(trades)
@@ -56,11 +68,23 @@ def one_second_bars(
             pl.col("sell_vol").fill_null(0.0),
         )
         .with_columns(
-            pl.col("last").forward_fill(),
+            pl.col("last").forward_fill().fill_null(
+                pl.lit(last_price_before, dtype=pl.Float64)),
             (pl.col("n_trades") > 0).alias("has_trade"),
             (pl.col("buy_vol") + pl.col("sell_vol")).alias("volume"),
         )
         .with_columns(pl.col("vwap").fill_null(pl.col("last")))
+        .with_columns(
+            pl.when(pl.col("has_trade")).then(pl.col("ts")).otherwise(None)
+            .forward_fill().alias("_last_trade")
+        )
+    )
+    if last_trade_before is not None:
+        carried = pl.lit(last_trade_before).cast(NS).dt.truncate("1s")
+        bars = bars.with_columns(pl.col("_last_trade").fill_null(carried))
+    bars = bars.with_columns(
+        (pl.col("_last_trade").is_null()
+         | ((pl.col("ts") - pl.col("_last_trade")) > dt.timedelta(seconds=stale_s))).alias("stale")
     )
     return bars.select(BAR_COLUMNS)
 

@@ -59,35 +59,55 @@ def views(con: duckdb.DuckDBPyConnection) -> list[str]:
         "SELECT view_name FROM duckdb_views() WHERE NOT internal ORDER BY 1").fetchall()]
 
 
+DAY_SQL = """
+WITH t AS (
+    SELECT ts, price, {id_col} AS id,
+           epoch_ns(ts) - lag(epoch_ns(ts)) OVER w AS dt_ns,
+           price / lag(price) OVER w - 1 AS ret
+    FROM "{view}"
+    WHERE market = $market AND symbol = $symbol AND date = $date
+    WINDOW w AS (ORDER BY ts, {id_col})
+)
+SELECT count(*) AS rows,
+       min(ts) AS first_ts,
+       max(ts) AS last_ts,
+       arg_min(price, (ts, id)) AS first_price,
+       arg_max(price, (ts, id)) AS last_price,
+       count(*) FILTER (WHERE dt_ns > {gap} * 1e9) AS gaps,
+       coalesce(max(dt_ns) / 1e9, 0) AS max_gap_s,
+       count(*) - count(DISTINCT id) AS duplicate_ids,
+       count(*) FILTER (WHERE abs(ret) > {jump}) AS jumps
+FROM t
+"""
+
+
 def quality_report(con: duckdb.DuckDBPyConnection, view: str = "aggTrades",
                    id_col: str = "agg_trade_id") -> pl.DataFrame:
-    """One row per market/symbol/date with row counts and data-quality flags."""
-    sql = f"""
-    WITH t AS (
-        SELECT market, symbol, date, ts, price, {id_col} AS id,
-               epoch_ns(ts) - lag(epoch_ns(ts)) OVER w AS dt_ns,
-               price / lag(price) OVER w - 1 AS ret
-        FROM "{view}"
-        WINDOW w AS (PARTITION BY market, symbol ORDER BY ts, {id_col})
-    ),
-    dups AS (
-        SELECT market, symbol, date, sum(n - 1) AS duplicate_ids
-        FROM (SELECT market, symbol, date, id, count(*) AS n FROM t GROUP BY ALL)
-        GROUP BY ALL
-    )
-    SELECT t.market, t.symbol, t.date,
-           count(*) AS rows,
-           min(ts) AS first_ts,
-           max(ts) AS last_ts,
-           count(*) FILTER (WHERE dt_ns > {GAP_SECONDS} * 1e9) AS gaps_gt_{GAP_SECONDS}s,
-           coalesce(max(dt_ns) / 1e9, 0) AS max_gap_s,
-           any_value(dups.duplicate_ids) AS duplicate_ids,
-           count(*) FILTER (WHERE abs(ret) > {JUMP_PCT}) AS jumps_gt_{int(JUMP_PCT * 100)}pct
-    FROM t JOIN dups USING (market, symbol, date)
-    GROUP BY ALL
-    ORDER BY t.market, t.symbol, t.date
+    """One row per market/symbol/date with row counts and data-quality flags.
+
+    Runs one day at a time (a window over months of trades does not fit in memory)
+    and carries the previous day's last trade, so a gap or jump across midnight is
+    counted on the later day.
     """
-    return query_pl(con, sql)
+    gap_col, jump_col = f"gaps_gt_{GAP_SECONDS}s", f"jumps_gt_{int(JUMP_PCT * 100)}pct"
+    keys = con.sql(f'SELECT DISTINCT market, symbol, date FROM "{view}" ORDER BY ALL').fetchall()
+    sql = DAY_SQL.format(view=view, id_col=id_col, gap=GAP_SECONDS, jump=JUMP_PCT)
+    rows, prev = [], {}
+    for market, symbol, date in keys:
+        r = query_pl(con, sql, {"market": market, "symbol": symbol, "date": date}).row(0, named=True)
+        gaps, max_gap, jumps = r["gaps"], r["max_gap_s"], r["jumps"]
+        p = prev.get((market, symbol))
+        if p is not None and r["rows"]:
+            dt_s = (r["first_ts"] - p["last_ts"]).total_seconds()
+            gaps += dt_s > GAP_SECONDS
+            max_gap = max(max_gap, dt_s)
+            jumps += abs(r["first_price"] / p["last_price"] - 1) > JUMP_PCT
+        prev[(market, symbol)] = r
+        rows.append({"market": market, "symbol": symbol, "date": date, "rows": r["rows"],
+                     "first_ts": r["first_ts"], "last_ts": r["last_ts"], gap_col: gaps,
+                     "max_gap_s": float(max_gap), "duplicate_ids": r["duplicate_ids"],
+                     jump_col: jumps})
+    return pl.DataFrame(rows)
 
 
 def flag_issues(report: pl.DataFrame) -> pl.DataFrame:

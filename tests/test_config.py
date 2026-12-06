@@ -36,3 +36,32 @@ def test_holdout_opens_with_tag_and_env(monkeypatch):
 def test_unmeasured_costs_refused():
     with pytest.raises(ValueError):
         Study.load().half_spread("spot", "BTCUSDT")
+
+
+def test_custom_config_cannot_relabel_holdout_as_dev(monkeypatch):
+    monkeypatch.delenv(config.HOLDOUT_ENV, raising=False)
+    raw = Study.load().raw
+    sneaky = Study({**raw, "window": {**raw["window"], "dev_days": 60, "holdout_days": 0}})
+    with pytest.raises(HoldoutLocked):
+        _ = sneaky.dev_days
+
+
+def test_loader_guard_uses_canonical_holdout(monkeypatch):
+    from csr.data import _guard
+
+    monkeypatch.delenv(config.HOLDOUT_ENV, raising=False)
+    raw = Study.load().raw
+    sneaky = Study({**raw, "window": {**raw["window"], "dev_days": 60, "holdout_days": 0}})
+    with pytest.raises(HoldoutLocked):
+        _guard([dt.date(2026, 12, 5)], sneaky)
+    _guard([dt.date(2026, 11, 1)], sneaky)  # a development day is fine
+
+
+def test_holdout_refused_if_window_changed_since_tag(monkeypatch):
+    monkeypatch.setenv(config.HOLDOUT_ENV, "1")
+    monkeypatch.setattr(config, "prereg_tag_exists", lambda repo=None: True)
+    raw = Study.load().raw
+    frozen = {**raw, "window": {**raw["window"], "start": "2026-10-01"}}
+    monkeypatch.setattr(config, "tagged_config", lambda repo=None: frozen)
+    with pytest.raises(HoldoutLocked):
+        config.assert_holdout_unlocked()
