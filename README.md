@@ -66,6 +66,7 @@ src/csr/
   pipeline.py          the make targets
 tests/               leakage, splits, metrics, accounting, DSR, parsing
 site/index.qmd       case-study page
+docs/DESIGN.md       full design: both projects, methods, engineering decisions
 docs/PLAN.md         build plan and session checklist
 ```
 
