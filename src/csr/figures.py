@@ -43,7 +43,7 @@ PANELS = [("BTCUSDT", "spot"), ("BTCUSDT", "futures"), ("ETHUSDT", "spot"), ("ET
 def _finish(fig, out: Path, title: str | None = None) -> Path:
     if title:
         fig.suptitle(title, x=0.005, ha="left", fontsize=11, fontweight="bold", color=INK)
-    fig.supxlabel(CREDIT, x=0.995, ha="right", fontsize=7, color=INK_2)
+    fig.text(0.995, 0.995, CREDIT, ha="right", va="top", fontsize=7, color=INK_2)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=160)
     plt.close(fig)
