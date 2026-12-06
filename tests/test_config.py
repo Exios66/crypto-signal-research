@@ -34,8 +34,18 @@ def test_holdout_opens_with_tag_and_env(monkeypatch):
 
 
 def test_unmeasured_costs_refused():
+    raw = Study.load().raw
+    costs = {**raw["costs"], "half_spread_bps": {**raw["costs"]["half_spread_bps"],
+                                                 "spot_BTCUSDT": float("nan")}}
     with pytest.raises(ValueError):
-        Study.load().half_spread("spot", "BTCUSDT")
+        Study({**raw, "costs": costs}).half_spread("spot", "BTCUSDT")
+
+
+def test_registered_costs_are_set():
+    s = Study.load()
+    for m in s["data"]["markets"]:
+        for sym in s["data"]["symbols"]:
+            assert 0 < s.taker_fee(m) + s.half_spread(m, sym) < 0.002
 
 
 def test_custom_config_cannot_relabel_holdout_as_dev(monkeypatch):

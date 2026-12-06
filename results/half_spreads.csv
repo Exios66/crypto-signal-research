@@ -1,0 +1,5 @@
+market,symbol,half_spread_bps,bounce_p90_bps,roll_bps,tick_bps,n_days
+spot,BTCUSDT,0.000622,0.000677,NaN,0.001244,40
+futures,BTCUSDT,0.006233,0.006773,0.153897,0.012455,40
+spot,ETHUSDT,0.021294,0.024311,NaN,0.042826,40
+futures,ETHUSDT,0.021403,0.024241,0.245911,0.042766,40

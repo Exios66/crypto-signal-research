@@ -1,9 +1,11 @@
 # Pre-registration: crypto signal research study
 
-> **Status: DRAFT.** Not frozen. Finish the items marked **TODO**, commit, then
-> `git tag prereg-v1 && git push origin prereg-v1` (session 5) **before** any
-> holdout day is read. The code refuses holdout data until that tag exists and
-> `CSR_OPEN_HOLDOUT=1` is set (`src/csr/config.py`).
+> **Status: complete, not yet frozen.** The plan is frozen by tagging the commit that
+> holds this file and `configs/study.toml` as `prereg-v1` and pushing the tag, **before**
+> any holdout day is read. The code refuses holdout data until that tag exists,
+> `CSR_OPEN_HOLDOUT=1` is set and the `[window]` section is unchanged
+> ([`src/csr/config.py`](src/csr/config.py)). Implementation details:
+> [`docs/methodology.md`](docs/methodology.md).
 
 ## 1. Question
 
@@ -17,82 +19,116 @@ after trading costs?
 * Symbols: BTCUSDT, ETHUSDT. Markets: spot, USD-M futures.
 * Window: 60 consecutive UTC days, **2026-10-07 to 2026-12-05** (`configs/study.toml`).
 
-| Segment     | Days   | Dates                   | Use                                              |
-|-------------|--------|-------------------------|--------------------------------------------------|
-| Development | 1-40   | 2026-10-07 - 2026-11-15 | build features, walk-forward tests, choose settings |
-| Holdout     | 41-60  | 2026-11-16 - 2026-12-05 | opened once, after this plan is frozen; never tuned on |
+| Segment     | Days   | Dates                   | Use                                                    |
+|-------------|--------|-------------------------|--------------------------------------------------------|
+| Development | 1–40   | 2026-10-07 – 2026-11-15 | build features, walk-forward tests, choose settings     |
+| Holdout     | 41–60  | 2026-11-16 – 2026-12-05 | opened once, after this plan is frozen; never tuned on  |
 
-* Every file is verified against its published SHA-256 `.CHECKSUM`.
+* Every file is verified against its published SHA-256 `.CHECKSUM`; `make data` fails if any is missing.
 * Timestamps normalized to UTC nanoseconds (spot files are microseconds, futures milliseconds).
-* Trade sign: `is_buyer_maker = true` means the seller was the aggressor, sign -1.
+* Trade sign: `is_buyer_maker = true` means the seller was the aggressor, sign −1.
+* Outages: a bar is *stale* after more than 60 s without a trade. Labels whose window
+  touches a stale bar are excluded, and no position is opened on a stale bar.
 
 ## 3. Bars and labels
 
 * 1-second bars per market: last price, VWAP, buy volume, sell volume, trade count.
   A bar stamped `t` covers `[t, t+1s)`; decisions on row `t` are made at `t+1s`.
-* Labels: forward log return of the last price, `log p(t+h) - log p(t)`, for
-  h = 1, 5, 30, 60, 300 seconds, separately for spot and futures.
+* **Primary label:** forward log return of the last price, `log p(t+h) − log p(t)`,
+  for h = 1, 5, 30, 60, 300 seconds, separately for spot and futures.
+* **Robustness label:** the same return with entry one bar later,
+  `log p(t+1+h) − log p(t+1)`, to check that no result is bid-ask bounce.
 
 ## 4. Hypotheses (signs frozen)
 
-| ID | Feature | Definition | Expected sign | Horizons |
-|----|---------|------------|---------------|----------|
-| H1 | Flow imbalance | `(buy vol - sell vol) / total vol` over 1, 5, 30, 60 s | **positive** (continuation) | 1-300 s |
-| H2 | Basis | `log(fut) - log(spot)`, z-scored over a rolling 3600 s (min 600 s) | **negative** on futures returns | 1-300 s |
-| H3 | Large-trade reversal | trades >= 99.9th percentile of size on the previous UTC day, signed by side, decayed with tau = 60 s | **negative** (reversal) | 1-300 s |
+| ID | Feature | Definition | Expected sign | Markets | Horizons |
+|----|---------|------------|---------------|---------|----------|
+| H1 | Flow imbalance | `(buy vol − sell vol) / total vol` over 1, 5, 30, 60 s | **positive** (continuation) | spot, futures | 1–300 s |
+| H2 | Basis | `log(fut) − log(spot)`, z-scored over a rolling 3600 s (min 600 s) | **negative** | **futures** | 1–300 s |
+| H3 | Large-trade reversal | trades ≥ 99.9th percentile of size on the previous UTC day, signed by side, decayed with τ = 60 s | **negative** (reversal) | spot, futures | 1–300 s |
+
+H2 is registered on futures returns only. On spot the basis is an input to the ridge
+model (which estimates its own sign) but is not a hypothesis test.
 
 ## 5. Method
 
-1. **Splits.** Walk forward by day over development days: train on all earlier
-   days (first test day after 5 training days), test on the next. Purge any
-   training row whose label window `[t, t+h+1s]` comes within 300 s (the
-   longest horizon) of the test day on either side.
-2. **Models.** Each feature alone (pre-registered sign; one-variable OLS), then
-   ridge regression (alpha = 1, standardized on training rows) on all features.
+1. **Splits.** Walk forward by day over development days: train on all earlier days
+   (first test day after 5 training days, so 35 test days), test on the next. Purge any
+   training row whose label window `[t, t+h+1s]` comes within 300 s (the longest
+   horizon) of the test day on either side; drop test rows whose label leaves the day.
+2. **Models.** Each feature alone with its registered sign (no fitting), then ridge
+   regression (α = 1, standardized on training rows) on all six features.
 3. **Prediction metrics.** Daily Spearman IC, hit rate, Newey-West t-statistic
    (5 lags) of the daily IC series.
-4. **Strategy.** Hold the sign of the prediction for one horizon when |prediction|
-   passes a threshold; P&L net of fees and half spread; report turnover and gross
-   versus net P&L.
-5. **Search correction.** Every variant tried is logged to `results/runs.csv`;
-   the best one's Sharpe is deflated (Bailey and López de Prado, 2014).
-6. **Robustness.** By day, by volatility tercile, BTC vs ETH, spot vs futures, costs doubled.
-7. **Holdout.** Run once with the frozen best settings; reported whatever it shows.
+4. **Strategy.** Hold the sign of the ridge prediction for one horizon when
+   |prediction| exceeds a threshold; P&L net of fees and half spread on entry and exit;
+   gross versus net P&L and turnover reported.
+5. **Search correction.** Every variant tried is logged to `results/runs.csv`; the best
+   one's daily Sharpe is deflated (Bailey and López de Prado, 2014).
+6. **Robustness.** By day, by day-volatility tercile, BTC vs ETH, spot vs futures, entry
+   delayed one bar, costs doubled.
+7. **Holdout.** Run once: the IC grid of section 5.2 with models trained walk forward on
+   all earlier days (development included), and the best development strategy variant
+   with its settings unchanged. Reported whatever it shows.
 
 ## 6. Primary metric and success rule
 
 * **Primary metric:** mean daily Spearman IC on the 20 holdout days, with a
   block-bootstrap 95% interval that resamples days (10,000 replications, block of 1 day,
   seed 20261206).
-* **Success:** the interval excludes zero **with the expected sign**. A hypothesis
-  succeeds at a horizon only on this rule; an interval excluding zero with the
-  wrong sign is reported as a failure of the hypothesis.
-* **Economic success** (secondary): positive net P&L on the holdout after the
-  cost model below, and a deflated Sharpe ratio above 0.95.
+* **Success:** the interval excludes zero **with the registered sign** (for ridge,
+  positive). A hypothesis succeeds at a horizon only on this rule; an interval
+  excluding zero with the wrong sign is a failure of the hypothesis.
+* The full grid (hypotheses × horizons × markets × symbols) is reported. With this
+  many cells some will pass by chance, so a hypothesis is called **supported** only if
+  it passes at two or more horizons in at least three of the four symbol × market
+  cells (for H2: both futures cells).
+* **Economic success** (secondary): positive net P&L of the frozen best variant on the
+  holdout, and a development deflated Sharpe ratio above 0.95.
 
-## 7. Variant budget
+## 7. Strategy grid and variant budget
 
-At most **60** distinct feature x horizon x threshold x market x symbol
-combinations will be tried in the strategy search on development days, counted
-in `results/runs.csv` (the code refuses the 61st). The univariate and ridge IC
-grid in section 5 is the fixed primary analysis and is reported in full.
+At most **60** distinct variants, counted in `results/runs.csv` (the code refuses the
+61st). The grid uses the whole budget, declared before the search is run:
+
+* model: ridge on all features
+* horizon (= holding period): 1, 5, 30, 60, 300 s
+* entry threshold: the 90th, 99th or 99.9th percentile of |prediction| over all
+  **earlier** out-of-sample days (the first test day is not traded)
+* market × symbol: spot / futures × BTCUSDT / ETHUSDT
+
+5 × 3 × 2 × 2 = 60. The best variant is the one with the highest net daily Sharpe on
+development days. The univariate and ridge IC grid of section 5 is the fixed primary
+analysis and does not count against the budget.
 
 ## 8. Cost model
 
-* **TODO (session 5):** look up the current Binance taker fees for the base tier
-  on the day of freezing and cite page and date here:
-  * Spot taker fee: ____ (source: ____, accessed ____)
-  * USD-M futures taker fee: ____ (source: ____, accessed ____)
-* Plus half the typical spread per market and symbol, measured on development
-  days only (method: **TODO** e.g. median half of the 1-second high-low of
-  aggTrade prices at the touch, or from quote data if available).
-* Robustness: all results repeated with costs doubled.
+One-way cost per fill = taker fee + half spread, as a fraction of traded notional,
+paid on entry and on exit.
+
+| Market | Taker fee (regular tier, no BNB discount) | Source, accessed 2026-12-06 |
+|---|---|---|
+| Spot | 0.100% | Binance fee schedule, <https://www.binance.com/en/fee/schedule> |
+| USD-M futures | 0.050% | Binance futures fee FAQ, <https://www.binance.com/en/support/faq/360033544231> |
+
+Half spread: median over the 40 development days of the daily bounce estimate
+(consecutive opposite-side aggTrades under 100 ms apart; `src/csr/costs.py`), with the
+Roll (1984) estimator as a cross-check. Measured values (`results/half_spreads.csv`):
+
+| | BTCUSDT | ETHUSDT |
+|---|---:|---:|
+| Spot | 0.0006 bp | 0.0213 bp |
+| USD-M futures | 0.0062 bp | 0.0214 bp |
+
+The quoted spread is about one tick, so the fee dominates. All strategy results are
+repeated with costs doubled. Maker execution and fee discounts are out of scope: the
+study tests whether the signals pay a liquidity taker.
 
 ## 9. Negative results
 
 If no hypothesis meets the success rule on the holdout, or no strategy survives
-costs, the study is a **negative result** and will be published on the
-portfolio page with the same prominence as a positive one, with all tables.
+costs, the study is a **negative result** and is published with the same prominence
+as a positive one, with all tables.
 
 ## 10. Deviations
 

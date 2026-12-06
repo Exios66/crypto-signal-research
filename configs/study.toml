@@ -2,7 +2,7 @@
 # Changing anything here after the tag must be logged in PREREGISTRATION.md "Deviations".
 
 [window]
-# 60 consecutive UTC days, the most recent fully published on 2026-12-06.
+# 60 consecutive UTC days, the most recent fully published when the study was designed.
 start = "2026-10-07"
 end = "2026-12-05"
 dev_days = 40       # days 1-40: development (features, walk-forward tests, settings)
@@ -43,14 +43,16 @@ model = "ridge:all"
 threshold_quantiles = [0.9, 0.99, 0.999]   # of |prediction| over earlier out-of-sample days
 
 [costs]
-# Look these up on the day of the pre-registration and cite the page + date.
-spot_taker_fee = 0.0010            # TODO(session 5): verify Binance spot base-tier taker fee
-futures_taker_fee = 0.0005         # TODO(session 5): verify Binance USD-M base-tier taker fee
+# Regular-tier (VIP 0) taker fees, no BNB discount, checked 2026-12-06:
+#   spot:    0.100%  https://www.binance.com/en/fee/schedule
+#   USD-M:   0.050%  https://www.binance.com/en/support/faq/360033544231
+spot_taker_fee = 0.0010
+futures_taker_fee = 0.0005
 
 [costs.half_spread_bps]
-# Typical half spread per market_symbol, in basis points. nan = not measured yet;
-# the backtest refuses to run with nan costs. TODO(session 5): measure on dev days.
-spot_BTCUSDT = nan
-spot_ETHUSDT = nan
-futures_BTCUSDT = nan
-futures_ETHUSDT = nan
+# Median over the 40 development days of the daily bounce estimate (results/half_spreads.csv,
+# `make spreads`); about half a tick, i.e. a one-tick quoted spread.
+spot_BTCUSDT = 0.0006
+spot_ETHUSDT = 0.0213
+futures_BTCUSDT = 0.0062
+futures_ETHUSDT = 0.0214
