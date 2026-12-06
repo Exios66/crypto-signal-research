@@ -4,29 +4,36 @@
 BTC and ETH returns over 1 second to 5 minutes, out of sample and after trading costs?**
 
 A pre-registered market-microstructure study on Binance spot and USD-M perpetual
-futures: 160 million trades aggregated to 1-second bars, purged walk-forward validation,
-a fixed strategy budget with a deflated Sharpe ratio, and a holdout that the code refuses
-to open until the plan is frozen. One command rebuilds every number from raw downloads.
+futures: 333 million trades over 60 days aggregated to 1-second bars, purged walk-forward
+validation, a fixed strategy budget with a deflated Sharpe ratio, and a 20-day holdout
+that the code refused to open until the plan was frozen. One command rebuilds every
+number from raw downloads.
 
-## Findings (40 development days)
+## Findings
 
-| | |
+Confirmatory results are from the holdout (2026-11-16 to 2026-12-05), opened once after
+the plan was frozen at tag `prereg-v1`.
+
+| | Holdout result |
 |---|---|
-| **Short-horizon returns are predictable** | Ridge on six features: mean daily Spearman IC **+0.20 to +0.22 at 5 s on spot**, +0.05 to +0.08 on futures, decaying toward zero by 5 minutes. Still +0.14 to +0.18 at 5 s on spot with entry delayed one bar (bid-ask bounce check). |
-| **Order flow continues** (H1) | Supported in every symbol and market. 1-second imbalance alone shows bid-ask bounce; 5–60 s imbalance shows continuation. |
-| **Futures lead spot** (H2, H4) | A rich future predicts spot rising (IC ≈ +0.2 at 5 s) and itself cheapening. Futures trade about 10× spot's volume. |
-| **Large trades do not reverse** (H3) | Rejected in all four cells; if anything, large trades are followed by continuation. |
-| **None of it pays a taker** | Gross edge ≈ **1 bp per trade** vs. a round-trip cost of 10 bp (futures) to 20 bp (spot). 56 of 60 pre-registered variants profit before costs, **0 after**. The best gross Sharpe survives deflation over 60 trials (DSR = 0.998). |
+| **Short-horizon returns are predictable, out of sample** | Ridge on six features: mean daily Spearman IC **+0.17 (BTC) and +0.19 (ETH) at 5 s on spot**, +0.04 to +0.06 on futures (development days: +0.22, +0.20). Holdout and development ICs correlate 0.83 across all spot cells. |
+| **Futures lead spot** (H4) | **Supported.** A rich future predicts spot rising (IC +0.15 to +0.24 at 1–5 s) in both symbols at every horizon; a model-free lead-lag of 1-second returns agrees. |
+| **Order flow continues** (H1) | **Supported** in all four imbalance windows. |
+| **Large trades partly reverse** (H3) | **Supported**, but small (IC ≤ 0.04), and absent in BTC futures. |
+| **The basis mean-reverts on futures** (H2) | **Rejected, wrong sign**: a rich future keeps rising slightly. The gap closes through spot catching up. |
+| **None of it pays a taker** | Gross edge ≈ **1–4 bp per trade** vs. a round-trip cost of 10 bp (futures) to 20 bp (spot). 0 of 60 pre-registered variants profit after costs on development days. The frozen best variant loses **46 bp a day net** on the holdout. |
 
-![Gross edge per trade vs. round-trip cost](results/figures/dev_edge_vs_cost.png)
+![Pre-registered hypotheses on the holdout](results/figures/holdout_hypotheses.png)
 
-The edge is statistically robust and economically about one tick: it belongs to
-liquidity providers, not to a strategy paying the taker fee. Full write-up:
-**[`docs/report.md`](docs/report.md)**. All tables: [`results/summary.md`](results/summary.md).
+The edge is statistically robust, replicates out of sample and is worth about one tick.
+It belongs to liquidity providers, not to a strategy paying the taker fee. Full write-up,
+with 15 figures: **[`docs/report.md`](docs/report.md)**. All tables:
+[`results/summary.md`](results/summary.md).
 
-**Holdout.** 20 further days (2026-11-16 to 2026-12-05) are locked. They are opened
-once, after [`PREREGISTRATION.md`](PREREGISTRATION.md) is frozen at git tag `prereg-v1`,
-and the result is reported whatever it shows.
+*Disclosure:* after the holdout run, a bug that applied the registered sign twice in the
+verdict code was found and fixed. It had reversed the H2 and H3 verdicts. The rule is
+unchanged, and the fix is documented in
+[`PREREGISTRATION.md`](PREREGISTRATION.md) §10 and the report's section 6.
 
 ## How the study guards against fooling itself
 
@@ -43,7 +50,7 @@ and the result is reported whatever it shows.
 
 ## Reproduce
 
-Requires [uv](https://docs.astral.sh/uv/) and about 4 GB of disk for the development days.
+Requires [uv](https://docs.astral.sh/uv/) and about 15 GB of disk for all 60 days (raw zips, Parquet and derived tables).
 
 ```bash
 uv sync --locked
@@ -54,7 +61,11 @@ make all      # data -> spreads -> features -> eval -> search -> report  (about 
 ```
 
 ```bash
-make check    # ruff + 88 tests on synthetic data (about 20 s)
+make holdout  # the single holdout run; refused unless tag prereg-v1 exists  (about 20 min)
+```
+
+```bash
+make check    # ruff + 92 tests on synthetic data (about 20 s)
 ```
 
 Raw data and derived tables go to `$QDATA_ROOT` (default `~/quant-data/`), never into
@@ -83,7 +94,7 @@ src/csr/               the study
   analysis.py            descriptive extras: futures-spot lead-lag, break-even cost, daily activity
   report.py, figures.py  results/summary.md and every chart
   pipeline.py            the command-line steps behind the Makefile
-tests/                 88 tests: leakage, purging, metrics, accounting, DSR, parsing, end to end
+tests/                 92 tests: leakage, purging, metrics, accounting, DSR, parsing, end to end
 ```
 
 ## Data and licence

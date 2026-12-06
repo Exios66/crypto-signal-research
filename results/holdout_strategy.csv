@@ -1,0 +1,2 @@
+segment,symbol,market,horizon_s,quantile,n_days,cost_rate,trades_per_day,gross_bps_per_trade,mean_gross_bps,mean_net_bps,mean_net_2x_bps,sharpe_gross,sharpe_net,sharpe_net_2x,turnover_per_day
+holdout,BTCUSDT,futures,300,0.999000,20,0.000501,7.950000,4.169136,33.144628,-46.458054,-126.060736,0.151343,-0.466359,-0.369908,15.900819

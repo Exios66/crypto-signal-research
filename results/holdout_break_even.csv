@@ -1,0 +1,2 @@
+segment,symbol,market,horizon_s,quantile,break_even_bps,cost_bps
+holdout,BTCUSDT,futures,300,0.9990,2.0845,5.0062
