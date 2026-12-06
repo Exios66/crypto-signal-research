@@ -158,6 +158,16 @@ All pre-registered, all computed on development days by `make eval` / `make sear
 | entry delayed one bar (bid-ask bounce) | `label = ret_skip1` rows of `results/dev_ic.csv` |
 | costs doubled | `*_net_2x` columns of `results/dev_strategy.csv` |
 
+**Complementary analyses** (`src/csr/analysis.py`; not pre-registered, descriptive, and
+never fed back into a model, threshold or variant choice):
+
+| Analysis | Definition | Output |
+|---|---|---|
+| Daily activity | trades, notional and the longest gap between trades per market and day, one Parquet partition at a time | `results/daily_activity.csv` |
+| Lead-lag | `corr(r_fut[t], r_spot[t+k])` of 1-second log returns for k = −10..+10 s, per day then averaged; seconds touching a stale bar are dropped. Mass at k > 0 means futures move first: a model-free check of H4 (cf. Hasbrouck, 1995) | `results/lead_lag.csv` |
+| Break-even cost | `Σ gross P&L / Σ traded notional` per variant: exact, because the cost of a variant is traded notional × one-way cost rate | `results/<segment>_break_even.csv` |
+| Development vs holdout | every model × horizon × cell's holdout IC plotted against its development IC; hypothesis verdicts side by side | `results/summary.md`, `figures/dev_vs_holdout_ic.png` |
+
 ## 8. Holdout lock
 
 - Holdout days are those of the repository's own `configs/study.toml`, whatever config
@@ -183,12 +193,14 @@ All pre-registered, all computed on development days by `make eval` / `make sear
 | `test_backtest.py` | cash + units × price reconciles every step; zero signal costs exactly zero |
 | `test_dsr.py` | reproduces a hand-worked deflated Sharpe |
 | `test_pipeline_smoke.py` | features → eval → search → report end to end; the holdout run scores holdout days only and is refused while locked |
+| `test_analysis.py` | the lead-lag estimator recovers a planted 2-second lead; break-even cost equals the cost when net P&L is zero |
 | `test_download.py`, `test_to_parquet.py`, `test_catalog.py` | checksums, retries, header and unit detection, own-date partitions, SQL quoting |
 
 ## References
 
 - Bailey, D. H. and López de Prado, M. (2014). The deflated Sharpe ratio. *Journal of Portfolio Management* 40(5).
 - Cont, R., Kukanov, A. and Stoikov, S. (2014). The price impact of order book events. *Journal of Financial Econometrics* 12(1).
+- Hasbrouck, J. (1995). One security, many markets: determining the contributions to price discovery. *Journal of Finance* 50(4).
 - López de Prado, M. (2018). *Advances in Financial Machine Learning*. Wiley. Ch. 7.
 - Newey, W. K. and West, K. D. (1987). A simple, positive semi-definite, heteroskedasticity and autocorrelation consistent covariance matrix. *Econometrica* 55(3).
 - Roll, R. (1984). A simple implicit measure of the effective bid-ask spread. *Journal of Finance* 39(4).

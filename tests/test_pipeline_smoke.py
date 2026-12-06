@@ -61,6 +61,8 @@ def test_dev_pipeline_end_to_end(study, tmp_path, monkeypatch):
     assert "sign:basis_z" in ic.filter(pl.col("market") == "spot")["model"].to_list()
     assert set(ic["n_days"].to_list()) <= {2}
     assert (res / "dev_ic_by_vol.csv").exists()
+    ll = pl.read_csv(res / "lead_lag.csv")
+    assert ll.height == 21 and ll["corr"].is_finite().all()  # one symbol x lags -10..10
 
     cmd_search(study, args)
     strat = pl.read_csv(res / "dev_strategy.csv")
@@ -70,10 +72,12 @@ def test_dev_pipeline_end_to_end(study, tmp_path, monkeypatch):
     dsr = pl.read_csv(res / "dev_dsr.csv")
     assert dsr["n_trials"].to_list() == [12, 12]
     assert pl.read_csv(res / "runs.csv").height == 12
+    assert pl.read_csv(res / "dev_break_even.csv").height == 12
 
     cmd_report(study, args)
     assert (res / "summary.md").read_text().startswith("# Results summary")
-    assert (res / "figures" / "dev_ic_by_horizon.png").exists()
+    for fig in ("dev_ic_by_horizon", "dev_hypotheses", "ic_timeline", "lead_lag", "dev_break_even"):
+        assert (res / "figures" / f"{fig}.png").exists()
 
 
 def test_holdout_refused_while_locked(study, tmp_path, monkeypatch):
@@ -99,3 +103,8 @@ def test_holdout_run_scores_only_holdout_days(study, tmp_path, monkeypatch):
     assert daily["date"].unique().to_list() == [dt.date(2026, 11, 5)]
     hs = pl.read_csv(res / "holdout_strategy.csv")
     assert hs.height == 1 and hs["n_days"][0] == 1  # dev history supplies the threshold
+    assert set(pl.read_csv(res / "lead_lag.csv")["segment"]) == {"dev", "holdout"}
+    summary = (res / "summary.md").read_text()
+    assert "Development vs holdout verdicts" in summary
+    for fig in ("holdout_hypotheses", "dev_vs_holdout_ic", "holdout_frozen_variant_pnl"):
+        assert (res / "figures" / f"{fig}.png").exists()

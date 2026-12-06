@@ -1,11 +1,11 @@
 """One entry point for every step: ``python -m csr.pipeline <step>`` (or the ``csr`` script).
 
     data      download aggTrades + 1m klines, verify checksums, convert to Parquet,
-              write results/data_quality.md
+              write results/data_quality.md and daily_activity.csv
     spreads   half-spread estimates on development days -> results/half_spreads.csv
     features  1-second bars, labels and features -> <data root>/derived/features/
-    eval      walk-forward predictions, IC tables, volatility-tercile cut -> results/
-    search    pre-registered strategy grid, costs, deflated Sharpe -> results/
+    eval      walk-forward predictions, IC tables, volatility-tercile cut, lead-lag -> results/
+    search    pre-registered strategy grid, costs, deflated Sharpe, break-even costs -> results/
     report    figures and results/summary.md
     holdout   the single pre-registered holdout run (features, eval, best strategy, report)
 
@@ -22,7 +22,7 @@ import logging
 import sys
 from pathlib import Path
 
-from csr import costs, evaluate, robustness, strategy
+from csr import analysis, costs, evaluate, robustness, strategy
 from csr.config import REPO_ROOT, Study, assert_holdout_unlocked
 from csr.features.build import build_features
 from qdata import catalog, download, to_parquet
@@ -57,6 +57,8 @@ def cmd_data(study: Study, args: argparse.Namespace) -> None:
     to_parquet.convert()
     reported = study.dev_days if args.segment == "dev" else study.days
     catalog.write_report(catalog.connect(), args.results / "data_quality.md", set(reported))
+    analysis.daily_activity(reported).write_csv(args.results / "daily_activity.csv",
+                                                float_precision=2)
 
 
 def cmd_spreads(study: Study, args: argparse.Namespace) -> None:
@@ -72,10 +74,12 @@ def cmd_features(study: Study, args: argparse.Namespace) -> None:
 def cmd_eval(study: Study, args: argparse.Namespace) -> None:
     evaluate.run(study, "dev", args.results)
     robustness.run(study, "dev", args.results)
+    analysis.write_lead_lag(study, "dev", args.results)
 
 
 def cmd_search(study: Study, args: argparse.Namespace) -> None:
     strategy.search(study, args.results)
+    analysis.write_break_even("dev", args.results)
 
 
 def cmd_report(study: Study, args: argparse.Namespace) -> None:
@@ -90,7 +94,9 @@ def cmd_holdout(study: Study, args: argparse.Namespace) -> None:
     assert_holdout_unlocked()
     build_features(study, "holdout", study.holdout_days)
     evaluate.run(study, "holdout", args.results)
+    analysis.write_lead_lag(study, "holdout", args.results)
     strategy.holdout(study, args.results)
+    analysis.write_break_even("holdout", args.results)
     report.build(study, args.results)
 
 

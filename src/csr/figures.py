@@ -233,3 +233,234 @@ def ic_by_day(daily: pl.DataFrame, summary: pl.DataFrame, out: Path, title: str)
     ax.set_ylabel("daily Spearman IC")
     ax.legend(loc="best", fontsize=8)
     return _finish(fig, out, title)
+
+
+def _cell(sym: str, mkt: str) -> str:
+    return f"{sym.removesuffix('USDT')} {mkt}"
+
+
+def dev_vs_holdout(dev: pl.DataFrame, hold: pl.DataFrame, out: Path) -> Path:
+    """Out-of-sample stability: each cell's holdout IC against its development IC."""
+    keys = ["symbol", "market", "model", "horizon_s"]
+    d = dev.filter(pl.col("label") == "ret").select(*keys, pl.col("mean_ic").alias("dev"))
+    h = hold.filter(pl.col("label") == "ret").select(*keys, pl.col("mean_ic").alias("hold"),
+                                                       "ic_lo", "ic_hi")
+    j = d.join(h, on=keys, how="inner")
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), layout="constrained", sharex=True,
+                             sharey=True)
+    lim = max(0.02, float(j.select(pl.max_horizontal(pl.col("dev").abs().max(),
+                                                     pl.col("hold").abs().max())).item()) * 1.1)
+    for ax, mkt in zip(axes, ("spot", "futures"), strict=True):
+        g = j.filter(pl.col("market") == mkt)
+        ax.plot([-lim, lim], [-lim, lim], color=INK_2, lw=0.8, ls="--", label="holdout = development")
+        ax.axhline(0, color=GRID, lw=0.8)
+        ax.axvline(0, color=GRID, lw=0.8)
+        for model, (color, name) in MODEL_STYLE.items():
+            gm = g.filter(pl.col("model") == model)
+            if gm.is_empty():
+                continue
+            for sym, marker in (("BTCUSDT", "o"), ("ETHUSDT", "D")):
+                gs = gm.filter(pl.col("symbol") == sym)
+                ax.vlines(gs["dev"], gs["ic_lo"], gs["ic_hi"], color=color, lw=0.8, alpha=0.5)
+                ax.scatter(gs["dev"], gs["hold"], s=26, marker=marker, color=color,
+                           edgecolor="white", linewidth=0.8, zorder=3,
+                           label=name if sym == "BTCUSDT" else None)
+        r = np.corrcoef(g["dev"], g["hold"])[0, 1] if g.height > 2 else np.nan
+        ax.set_title(f"{mkt}  (n = {g.height} cells, Pearson r = {r:.2f})", loc="left")
+        ax.set_xlabel("development mean daily IC")
+        ax.set_xlim(-lim, lim)
+        ax.set_ylim(-lim, lim)
+        ax.set_aspect("equal")
+    axes[0].set_ylabel("holdout mean daily IC (95% interval)")
+    handles, labels = _legend_entries(axes[np.newaxis, :])
+    handles += [plt.Line2D([], [], marker=m, ls="", color=INK_2, label=s)
+                for m, s in (("o", "BTC"), ("D", "ETH"))]
+    fig.legend(handles, labels + ["BTC", "ETH"], loc="outside lower center", ncol=5, fontsize=8)
+    return _finish(fig, out, "Development vs holdout IC, every model x horizon x symbol")
+
+
+FAMILY_OF = {"H1 flow (5 s window)": ("sign:flow_5s", ("spot", "futures")),
+             "H2 basis, futures (−)": ("sign:basis_z", ("futures",)),
+             "H3 large-trade reversal (−)": ("sign:large_rev", ("spot", "futures")),
+             "H4 basis, spot (+)": ("sign:basis_z", ("spot",))}
+
+
+def hypothesis_forest(ic: pl.DataFrame, verdict, out: Path, title: str) -> Path:
+    """One column per hypothesis: IC and 95% interval by cell and horizon, coloured by the
+    pre-registered verdict (registered sign / wrong sign / interval spans zero)."""
+    ic = ic.filter(pl.col("label") == "ret")
+    style = {"yes": (BLUE, "o", "interval excludes 0, registered sign"),
+             "wrong sign": (RED, "X", "interval excludes 0, wrong sign"),
+             "no": ("#9c9c9c", "o", "interval includes 0")}
+    fig, axes = plt.subplots(1, 4, figsize=(12.5, 5.2), layout="constrained")
+    seen = set()
+    for ax, (hname, (model, mkts)) in zip(axes, FAMILY_OF.items(), strict=True):
+        ticks, ylabels, y = [], [], 0.0
+        for sym, mkt in PANELS:
+            if mkt not in mkts:
+                continue
+            g = ic.filter((pl.col("symbol") == sym) & (pl.col("market") == mkt)
+                          & (pl.col("model") == model)).sort("horizon_s")
+            for r in g.iter_rows(named=True):
+                v = verdict(r, mkt)
+                color, marker, lab = style[v]
+                ax.hlines(y, r["ic_lo"], r["ic_hi"], color=color, lw=1.6)
+                ax.scatter(r["mean_ic"], y, color=color, marker=marker, s=30, zorder=3,
+                           label=lab if v not in seen else None)
+                seen.add(v)
+                ticks.append(y)
+                ylabels.append(f"{_cell(sym, mkt)}  {r['horizon_s']}s")
+                y -= 1
+            y -= 0.6
+        ax.axvline(0, color=INK_2, lw=0.8)
+        ax.set_yticks(ticks, ylabels, fontsize=7.5)
+        ax.grid(axis="y", visible=False)
+        ax.set_title(hname, loc="left", fontsize=9.5)
+        ax.set_xlabel("mean daily IC")
+    order = [style[k][2] for k in ("yes", "wrong sign", "no")]
+    handles, labels = [], []
+    for ax in axes:
+        for h, lab in zip(*ax.get_legend_handles_labels(), strict=True):
+            if lab not in labels:
+                handles.append(h)
+                labels.append(lab)
+    pairs = sorted(zip(handles, labels, strict=True), key=lambda p: order.index(p[1]))
+    fig.legend([p[0] for p in pairs], [p[1] for p in pairs], loc="outside lower center", ncol=3)
+    return _finish(fig, out, title)
+
+
+def ic_timeline(daily: pl.DataFrame, holdout_start, out: Path, horizon: int = 5,
+                model: str = "ridge:all", window: int = 5) -> Path:
+    """Daily ridge IC over every out-of-sample day, development and holdout, with a rolling mean."""
+    d = daily.filter((pl.col("label") == "ret") & (pl.col("model") == model)
+                     & (pl.col("horizon_s") == horizon))
+    fig, axes = plt.subplots(2, 2, figsize=(12, 5.6), layout="constrained", sharex=True)
+    for ax, (sym, mkt) in zip(axes.flat, PANELS, strict=True):
+        g = d.filter((pl.col("symbol") == sym) & (pl.col("market") == mkt)).sort("date")
+        if g.is_empty():
+            ax.set_visible(False)
+            continue
+        dates = g["date"].to_list()
+        ic = g["ic"].to_numpy()
+        ax.axvspan(holdout_start, dates[-1] + (dates[1] - dates[0]) / 2, color=ORANGE, alpha=0.08,
+                   lw=0, label="holdout (opened once)")
+        ax.bar(dates, ic, width=0.75, color=np.where(ic >= 0, "#a9cdf5", "#c8c8c8"),
+               label="daily IC")
+        roll = g["ic"].rolling_mean(window, min_samples=window).to_numpy()
+        ax.plot(dates, roll, color=INK, lw=1.8, label=f"{window}-day rolling mean")
+        for seg, color in (("dev", BLUE), ("holdout", ORANGE)):
+            gs = g.filter(pl.col("segment") == seg)
+            if gs.height:
+                m = gs["ic"].mean()
+                ax.hlines(m, gs["date"].min(), gs["date"].max(), color=color, lw=1.4, ls="--",
+                          label=f"{'development' if seg == 'dev' else 'holdout'} mean")
+        ax.axhline(0, color=INK_2, lw=0.8)
+        ax.set_title(_cell(sym, mkt), loc="left")
+        ax.xaxis.set_major_formatter(matplotlib.dates.DateFormatter("%m-%d"))
+    for ax in axes[:, 0]:
+        ax.set_ylabel("daily Spearman IC")
+    handles, labels = _legend_entries(axes)
+    fig.legend(handles, labels, loc="outside lower center", ncol=5)
+    return _finish(fig, out, f"Daily IC of ridge at {horizon} s on every out-of-sample day")
+
+
+def break_even_heatmap(be: pl.DataFrame, out: Path) -> Path:
+    """Share of the one-way cost covered by each variant's gross edge (break-even cost / cost)."""
+    hs = sorted(be["horizon_s"].unique().to_list())
+    qs = sorted(be["quantile"].unique().to_list())
+    rows = [(sym, mkt, q) for sym, mkt in PANELS for q in qs]
+    share = np.full((len(rows), len(hs)), np.nan)
+    text = np.full((len(rows), len(hs)), "", dtype=object)
+    for i, (sym, mkt, q) in enumerate(rows):
+        g = be.filter((pl.col("symbol") == sym) & (pl.col("market") == mkt) & (pl.col("quantile") == q))
+        for r in g.iter_rows(named=True):
+            j = hs.index(r["horizon_s"])
+            share[i, j] = r["break_even_bps"] / r["cost_bps"]
+            text[i, j] = f"{r['break_even_bps']:.2f}"
+    fig, ax = plt.subplots(figsize=(7.2, 6.4), layout="constrained")
+    cmap = matplotlib.colors.LinearSegmentedColormap.from_list(
+        "blues", ["#ffffff", "#a9cdf5", "#257de0", "#0f4c94"])
+    vmax = max(0.05, float(np.nanmax(np.clip(share, 0, None))))
+    im = ax.imshow(np.clip(share, 0, None), cmap=cmap, vmin=0, vmax=vmax, aspect="auto")
+    for i in range(len(rows)):
+        for j in range(len(hs)):
+            if text[i, j]:
+                dark = share[i, j] > 0.6 * vmax
+                ax.text(j, i, text[i, j], ha="center", va="center", fontsize=8,
+                        color="white" if dark else INK)
+    ax.set_xticks(range(len(hs)), [str(h) for h in hs])
+    ax.set_yticks(range(len(rows)), [f"{_cell(s, m)}  q={q:g}" for s, m, q in rows], fontsize=8)
+    for k in range(1, 4):
+        ax.axhline(k * len(qs) - 0.5, color="white", lw=2)
+    ax.grid(False)
+    ax.set_xlabel("holding horizon (s)")
+    cb = fig.colorbar(im, ax=ax, shrink=0.8)
+    cb.set_label("break-even one-way cost / actual one-way cost")
+    cb.outline.set_visible(False)
+    return _finish(fig, out, "Break-even one-way cost per variant, bps (colour: share of the actual cost)")
+
+
+def lead_lag(ll: pl.DataFrame, out: Path) -> Path:
+    """Cross-correlation of 1-second futures and spot returns at non-zero lags, per segment.
+
+    Lag 0 (the contemporaneous correlation, about 0.85) is printed, not drawn, so the
+    asymmetry between the two sides stays visible."""
+    syms = sorted(ll["symbol"].unique().to_list())
+    segs = [s for s in ("dev", "holdout") if s in set(ll["segment"])]
+    fig, axes = plt.subplots(1, len(syms), figsize=(10, 3.6), layout="constrained", sharey=True,
+                             squeeze=False)
+    width = 0.8 / len(segs)
+    for ax, sym in zip(axes[0], syms, strict=True):
+        notes = []
+        for i, seg in enumerate(segs):
+            color, name = (BLUE, "development") if seg == "dev" else (ORANGE, "holdout")
+            g = ll.filter((pl.col("symbol") == sym) & (pl.col("segment") == seg)).sort("lag_s")
+            nz = g.filter(pl.col("lag_s") != 0)
+            ax.bar(nz["lag_s"] + (i - (len(segs) - 1) / 2) * width, nz["corr"], width=width * 0.9,
+                   color=color, label=name)
+            lead = nz.filter(pl.col("lag_s") > 0)["corr"].sum()
+            lag = nz.filter(pl.col("lag_s") < 0)["corr"].sum()
+            c0 = g.filter(pl.col("lag_s") == 0)["corr"].item()
+            notes.append(f"{name}: lag 0 = {c0:.2f}\n  Σ k>0 = {lead:.2f},  Σ k<0 = {lag:.2f}")
+        ax.axhline(0, color=INK_2, lw=0.8)
+        ax.set_xticks(range(-10, 11, 2))
+        ax.set_title(sym.removesuffix("USDT"), loc="left")
+        ax.set_xlabel("lag k (s):  corr(futures return at t, spot return at t + k)")
+        ax.text(0.98, 0.97, "futures lead →", transform=ax.transAxes, ha="right", va="top",
+                color=INK_2, fontsize=8)
+        ax.text(0.02, 0.97, "← spot leads", transform=ax.transAxes, ha="left", va="top",
+                color=INK_2, fontsize=8)
+        ax.text(0.02, 0.86, "\n".join(notes), transform=ax.transAxes, ha="left", va="top",
+                color=INK, fontsize=7.5)
+    axes[0][0].set_ylabel("mean daily correlation")
+    handles, labels = _legend_entries(axes)
+    fig.legend(handles, labels, loc="outside lower center", ncol=2)
+    return _finish(fig, out, "Lead-lag of 1-second returns: futures vs spot (lag 0 omitted)")
+
+
+def daily_activity(act: pl.DataFrame, holdout_start, out: Path, gap_s: float = 60.0) -> Path:
+    """Trades and notional per day and market over the whole window; days with a gap
+    between trades longer than ``gap_s`` (an exchange outage) are marked."""
+    outages = sorted(set(act.filter(pl.col("max_gap_s") > gap_s)["date"].to_list())) \
+        if "max_gap_s" in act.columns else []
+    colors = {("BTCUSDT", "spot"): "#a9cdf5", ("BTCUSDT", "futures"): BLUE,
+              ("ETHUSDT", "spot"): "#fbc39f", ("ETHUSDT", "futures"): ORANGE}
+    fig, axes = plt.subplots(1, 2, figsize=(12, 3.8), layout="constrained", sharex=True)
+    for ax, col, ylab, scale in ((axes[0], "trades", "aggTrades per day (millions)", 1e-6),
+                                 (axes[1], "notional", "notional per day (USD bn, log)", 1e-9)):
+        for (sym, mkt), color in colors.items():
+            g = act.filter((pl.col("symbol") == sym) & (pl.col("market") == mkt)).sort("date")
+            ax.plot(g["date"], g[col] * scale, color=color, lw=1.8, label=_cell(sym, mkt))
+        last = act["date"].max()
+        ax.axvspan(holdout_start, last, color=INK_2, alpha=0.07, lw=0, label="holdout days")
+        for k, day in enumerate(outages):
+            ax.axvline(day, color=RED, lw=1, ls=":",
+                       label=f"day with a trading gap > {gap_s:.0f} s (masked)" if k == 0 else None)
+        ax.set_ylabel(ylab)
+        ax.xaxis.set_major_formatter(matplotlib.dates.DateFormatter("%m-%d"))
+    axes[1].set_yscale("log")
+    axes[1].yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
+    axes[0].set_ylim(bottom=0)
+    handles, labels = _legend_entries(axes[np.newaxis, :])
+    fig.legend(handles, labels, loc="outside lower center", ncol=6)
+    return _finish(fig, out, "Data: daily activity per market, 60 days")

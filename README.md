@@ -54,7 +54,7 @@ make all      # data -> spreads -> features -> eval -> search -> report  (about 
 ```
 
 ```bash
-make check    # ruff + 85 tests on synthetic data (about 20 s)
+make check    # ruff + 88 tests on synthetic data (about 20 s)
 ```
 
 Raw data and derived tables go to `$QDATA_ROOT` (default `~/quant-data/`), never into
@@ -80,9 +80,10 @@ src/csr/               the study
   backtest.py, costs.py  cost-aware P&L with an accounting identity; spread estimators
   strategy.py, dsr.py    the 60-variant search and the deflated Sharpe ratio
   robustness.py          volatility-regime cut
+  analysis.py            descriptive extras: futures-spot lead-lag, break-even cost, daily activity
   report.py, figures.py  results/summary.md and every chart
   pipeline.py            the command-line steps behind the Makefile
-tests/                 85 tests: leakage, purging, metrics, accounting, DSR, parsing, end to end
+tests/                 88 tests: leakage, purging, metrics, accounting, DSR, parsing, end to end
 ```
 
 ## Data and licence
