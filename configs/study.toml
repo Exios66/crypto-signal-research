@@ -1,0 +1,53 @@
+# Study settings for Project A. Frozen together with PREREGISTRATION.md at tag prereg-v1.
+# Changing anything here after the tag must be logged in PREREGISTRATION.md "Deviations".
+
+[window]
+# 60 consecutive UTC days, the most recent fully published on 2026-12-06.
+start = "2026-10-07"
+end = "2026-12-05"
+dev_days = 40       # days 1-40: development (features, walk-forward tests, settings)
+holdout_days = 20   # days 41-60: opened once, after prereg-v1, never tuned on
+
+[data]
+symbols = ["BTCUSDT", "ETHUSDT"]
+markets = ["spot", "futures"]
+kline_interval = "1m"
+
+[labels]
+horizons_s = [1, 5, 30, 60, 300]
+
+[features]
+flow_windows_s = [1, 5, 30, 60]
+basis_zscore_window_s = 3600
+basis_min_periods_s = 600
+large_trade_quantile = 0.999      # top 0.1% of trade size, threshold from the previous UTC day
+large_trade_decay_s = 60          # exponential decay time constant
+
+[cv]
+min_train_days = 5
+embargo_s = 300                    # the longest horizon
+
+[models]
+ridge_alpha = 1.0
+
+[metrics]
+bootstrap_reps = 10000
+bootstrap_block_days = 1
+newey_west_lags = 5
+seed = 20261206
+
+[search]
+variant_budget = 60
+
+[costs]
+# Look these up on the day of the pre-registration and cite the page + date.
+spot_taker_fee = 0.0010            # TODO(session 5): verify Binance spot base-tier taker fee
+futures_taker_fee = 0.0005         # TODO(session 5): verify Binance USD-M base-tier taker fee
+
+[costs.half_spread_bps]
+# Typical half spread per market_symbol, in basis points. nan = not measured yet;
+# the backtest refuses to run with nan costs. TODO(session 5): measure on dev days.
+spot_BTCUSDT = nan
+spot_ETHUSDT = nan
+futures_BTCUSDT = nan
+futures_ETHUSDT = nan

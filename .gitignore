@@ -1,0 +1,35 @@
+# --- Binance Vision data: never commit (licence forbids re-hosting) ---
+# Raw zips and Parquet live outside the repo, under $QDATA_ROOT (default ~/quant-data/).
+# These patterns guard against a data root accidentally pointed inside the repo.
+quant-data/
+data/
+*.zip
+*.zip.part
+*.CHECKSUM
+*.parquet
+*.parquet.tmp
+*.csv.gz
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Quarto
+site/_site/
+site/.quarto/
+site/*_files/
+
+# Compiled C module (optional, session 12)
+*.so
+*.dylib
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
