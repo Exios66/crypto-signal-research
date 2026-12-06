@@ -1,9 +1,11 @@
 [project]
 name = "crypto-signal-research"
-version = "0.1.0"
-description = "Pre-registered study: do order-flow imbalance, futures-spot basis, or large-trade reversal predict BTC/ETH returns at 1s-5min horizons, out of sample and after costs?"
+version = "1.0.0"
+description = "Pre-registered study: do order-flow imbalance, futures-spot basis, or large-trade reversal predict BTC/ETH returns at 1 s to 5 min horizons, out of sample and after costs?"
 readme = "README.md"
 license = { text = "MIT" }
+authors = [{ name = "Jack J Burleson" }]
+keywords = ["market microstructure", "order flow", "crypto", "backtesting", "pre-registration"]
 requires-python = ">=3.12"
 dependencies = [
     "duckdb>=1.1",
@@ -11,18 +13,13 @@ dependencies = [
     "pyarrow>=17",
     "numpy>=2.0",
     "scipy>=1.13",
-    "statsmodels>=0.14",
-    "arch>=7.0",
     "scikit-learn>=1.5",
     "matplotlib>=3.9",
     "requests>=2.32",
 ]
 
-[project.optional-dependencies]
-ml = ["lightgbm>=4.5"]
-
 [dependency-groups]
-dev = ["pytest>=8.3", "ruff>=0.7"]
+dev = ["pytest>=8.3", "ruff>=0.7", "statsmodels>=0.14"]  # statsmodels: reference values in tests
 
 [project.scripts]
 qdata-download = "qdata.download:main"

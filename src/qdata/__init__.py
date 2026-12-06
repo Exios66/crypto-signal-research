@@ -1,9 +1,9 @@
-"""Shared data layer for Binance Vision public data.
+"""Data layer for Binance Vision public data: verified downloads, Parquet, DuckDB catalog.
 
-Used by crypto-signal-research (Project A) and imported by vol-forecast-hedge-lab
-(Project B). Raw zips and Parquet copies live under the data root (default
-``~/quant-data``, override with ``QDATA_ROOT``) and never in git: the Binance
-Vision licence (CC BY-NC-SA 4.0) does not allow re-hosting them.
+Independent of the study code, so other projects can reuse it. Raw zips and
+Parquet copies live under the data root (default ``~/quant-data``, override with
+``QDATA_ROOT``) and never in git: the Binance Vision licence (CC BY-NC-SA 4.0)
+does not allow re-hosting them.
 """
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"

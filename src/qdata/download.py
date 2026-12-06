@@ -26,7 +26,7 @@ from qdata.paths import FileSpec, file_specs, parse_date, raw_root
 
 log = logging.getLogger("qdata.download")
 
-USER_AGENT = "qdata/0.1 (research downloader)"
+USER_AGENT = "qdata/1.0 (research downloader)"
 CHUNK = 1 << 20
 
 

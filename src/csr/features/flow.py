@@ -32,10 +32,9 @@ def flow_imbalance(bars: pl.DataFrame, windows: list[int]) -> pl.DataFrame:
 
 
 def flow_imbalance_np(buy: np.ndarray, sell: np.ndarray, w: int) -> np.ndarray:
-    """Reference NumPy version: each window summed directly, oldest bar first.
+    """Reference NumPy version, each window summed directly (oldest bar first).
 
-    The optional C module (session 12) must match this exactly, so it sums in the
-    same order.
+    Independent of the rolling-sum implementation above; the tests check they agree.
     """
     buy = np.asarray(buy, dtype=np.float64)
     sell = np.asarray(sell, dtype=np.float64)

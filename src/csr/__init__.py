@@ -5,4 +5,4 @@ predict BTC and ETH returns over 1 second to 5 minutes, out of sample and after
 trading costs? See PREREGISTRATION.md.
 """
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"

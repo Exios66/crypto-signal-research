@@ -120,7 +120,7 @@ def assert_holdout_unlocked() -> None:
     if os.environ.get(HOLDOUT_ENV) != "1":
         raise HoldoutLocked(
             f"Holdout days are locked. Set {HOLDOUT_ENV}=1 only for the single, final "
-            "holdout run (session 13)."
+            "holdout run (`make holdout`)."
         )
     if not prereg_tag_exists():
         raise HoldoutLocked(f"git tag {PREREG_TAG} not found: freeze the pre-registration first.")
