@@ -38,3 +38,17 @@ def test_quality_report_flags(tmp_path):
     out = tmp_path / "dq.md"
     write_report(con, out)
     assert "Binance Vision" in out.read_text()
+
+
+def test_paths_with_quotes_are_escaped(tmp_path):
+    root = tmp_path / "it's \"here\""
+    _write(root, "spot", "BTCUSDT", dt.date(2026, 11, 1), [1, 2], [0, 1], [100.0, 100.0])
+    rep = quality_report(connect(root))
+    assert rep["rows"].to_list() == [2]
+
+
+def test_report_can_be_restricted_to_days(tmp_path):
+    d1, d2 = dt.date(2026, 11, 1), dt.date(2026, 11, 2)
+    _write(tmp_path, "spot", "BTCUSDT", d1, [1], [0], [100.0])
+    _write(tmp_path, "spot", "BTCUSDT", d2, [2], [0], [100.0])
+    assert quality_report(connect(tmp_path), days={d1})["date"].to_list() == [d1]

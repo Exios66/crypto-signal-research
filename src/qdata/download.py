@@ -2,9 +2,12 @@
 
     python -m qdata.download <market> <dataset> <symbol> <start> <end> [--interval 1m] [--freq daily]
 
-Files already present are skipped. A file is only renamed into place after its
-SHA-256 matches the published checksum (the same check as ``shasum -a 256 -c``
-on macOS), so a file that exists has been verified.
+A file is only renamed into place after its SHA-256 matches the published
+checksum (the same check as ``shasum -a 256 -c``), so a zip on disk has been
+verified. Files already present are hashed again against their saved checksum and
+re-downloaded if they no longer match. Network errors, including a transfer cut
+off mid-way, are retried with exponential backoff; a file that still fails is
+reported in the results rather than aborting the run.
 """
 
 from __future__ import annotations
@@ -66,53 +69,81 @@ def verify(zip_path: Path, checksum_text: str, name: str | None = None) -> None:
         raise ChecksumMismatch(f"{zip_path.name}: expected {expected}, got {actual}")
 
 
-def _get(session: requests.Session, url: str, stream: bool = False, retries: int = 4):
-    delay = 2.0
+class NotPublished(Exception):
+    """The server answered 404: the file is not (yet) published."""
+
+
+def _retry(fn, what: str, retries: int = 4, base_delay: float = 2.0):
+    """Call ``fn()``; on a network error wait 2, 4, 8 ... seconds and try again.
+
+    A 404 (:class:`NotPublished`) is an answer, not an error, and is not retried.
+    """
+    delay = base_delay
     for attempt in range(retries + 1):
         try:
-            r = session.get(url, stream=stream, timeout=60)
-            if r.status_code == 404:
-                return None
-            r.raise_for_status()
-            return r
-        except requests.RequestException as e:
+            return fn()
+        except NotPublished:
+            raise
+        except (requests.RequestException, OSError) as e:
             if attempt == retries:
                 raise
-            log.warning("GET %s failed (%s); retrying in %.0fs", url, e, delay)
+            log.warning("%s failed (%s); retry %d/%d in %.0fs", what, e, attempt + 1, retries, delay)
             time.sleep(delay)
             delay *= 2
     raise AssertionError("unreachable")
 
 
-def fetch_one(spec: FileSpec, session: requests.Session, root: Path | None = None) -> Result:
+def _get_text(session: requests.Session, url: str) -> str:
+    r = session.get(url, timeout=60)
+    if r.status_code == 404:
+        raise NotPublished(url)
+    r.raise_for_status()
+    return r.text
+
+
+def _get_file(session: requests.Session, url: str, dest: Path) -> None:
+    """Stream ``url`` into ``dest``. A transfer cut off mid-way raises and is retried whole."""
+    with session.get(url, stream=True, timeout=60) as r:
+        if r.status_code == 404:
+            raise NotPublished(url)
+        r.raise_for_status()
+        with dest.open("wb") as f:
+            for chunk in r.iter_content(CHUNK):
+                f.write(chunk)
+
+
+def fetch_one(spec: FileSpec, session: requests.Session, root: Path | None = None,
+              retries: int = 4, verify_existing: bool = True) -> Result:
+    """Download one zip and its checksum. Never raises for a per-file problem: the
+    outcome is in the returned :class:`Result`, and no ``.part`` file is left behind."""
     dest = spec.local_path(root)
     checksum_path = dest.with_name(dest.name + ".CHECKSUM")
     if dest.exists() and checksum_path.exists():
-        return Result(spec, "skipped")
+        if not verify_existing:
+            return Result(spec, "skipped")
+        try:
+            verify(dest, checksum_path.read_text(), name=dest.name)
+            return Result(spec, "skipped")
+        except (ChecksumMismatch, ValueError) as e:
+            log.warning("%s on disk does not verify (%s); downloading again", dest.name, e)
+            dest.unlink(missing_ok=True)
+            checksum_path.unlink(missing_ok=True)
 
     dest.parent.mkdir(parents=True, exist_ok=True)
-    r = _get(session, spec.checksum_url)
-    if r is None:
-        return Result(spec, "missing", "no .CHECKSUM published (404)")
-    checksum_text = r.text
-
-    r = _get(session, spec.url, stream=True)
-    if r is None:
-        return Result(spec, "missing", "zip not published (404)")
     tmp = dest.with_name(dest.name + ".part")
-    with tmp.open("wb") as f:
-        for chunk in r.iter_content(CHUNK):
-            f.write(chunk)
     try:
+        checksum_text = _retry(lambda: _get_text(session, spec.checksum_url), spec.checksum_url,
+                               retries)
+        _retry(lambda: _get_file(session, spec.url, tmp), spec.url, retries)
         verify(tmp, checksum_text, name=dest.name)
-    except ChecksumMismatch as e:
+        checksum_path.write_text(checksum_text)
+        tmp.replace(dest)
+    except NotPublished as e:
+        return Result(spec, "missing", f"not published (404): {e}")
+    except (ChecksumMismatch, ValueError, requests.RequestException, OSError) as e:
+        return Result(spec, "failed", f"{type(e).__name__}: {e}")
+    finally:
         tmp.unlink(missing_ok=True)
-        return Result(spec, "failed", str(e))
-    except Exception:
-        tmp.unlink(missing_ok=True)
-        raise
-    checksum_path.write_text(checksum_text)
-    tmp.replace(dest)
     return Result(spec, "downloaded")
 
 

@@ -15,8 +15,10 @@ Quality checks for trade datasets, per market / symbol / date:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import logging
 import sys
+from collections.abc import Collection
 from pathlib import Path
 
 import duckdb
@@ -30,18 +32,28 @@ GAP_SECONDS = 60
 JUMP_PCT = 0.05
 
 
+def _ident(name: str) -> str:
+    """Quote a SQL identifier (DDL takes no bound parameters)."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _literal(text: str) -> str:
+    """Quote a SQL string literal."""
+    return "'" + text.replace("'", "''") + "'"
+
+
 def connect(root: Path | None = None, database: str = ":memory:") -> duckdb.DuckDBPyConnection:
     """Open DuckDB and create one view per dataset folder under the Parquet root."""
     root = root or parquet_root()
     con = duckdb.connect(database)
     if root.exists():
         for ds_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-            glob = (ds_dir / "**" / "*.parquet").as_posix()
             if not any(ds_dir.rglob("*.parquet")):
                 continue
+            glob = (ds_dir / "**" / "*.parquet").as_posix()
             con.execute(
-                f'CREATE OR REPLACE VIEW "{ds_dir.name}" AS '
-                f"SELECT * FROM read_parquet('{glob}', hive_partitioning = true, "
+                f"CREATE OR REPLACE VIEW {_ident(ds_dir.name)} AS "
+                f"SELECT * FROM read_parquet({_literal(glob)}, hive_partitioning = true, "
                 f"hive_types = {{'date': DATE}})"
             )
     return con
@@ -64,7 +76,7 @@ WITH t AS (
     SELECT ts, price, {id_col} AS id,
            epoch_ns(ts) - lag(epoch_ns(ts)) OVER w AS dt_ns,
            price / lag(price) OVER w - 1 AS ret
-    FROM "{view}"
+    FROM {view}
     WHERE market = $market AND symbol = $symbol AND date = $date
     WINDOW w AS (ORDER BY ts, {id_col})
 )
@@ -82,16 +94,20 @@ FROM t
 
 
 def quality_report(con: duckdb.DuckDBPyConnection, view: str = "aggTrades",
-                   id_col: str = "agg_trade_id") -> pl.DataFrame:
+                   id_col: str = "agg_trade_id", days: Collection[dt.date] | None = None) -> pl.DataFrame:
     """One row per market/symbol/date with row counts and data-quality flags.
+
+    ``days`` restricts the report to those dates (e.g. development days only).
 
     Runs one day at a time (a window over months of trades does not fit in memory)
     and carries the previous day's last trade, so a gap or jump across midnight is
     counted on the later day.
     """
     gap_col, jump_col = f"gaps_gt_{GAP_SECONDS}s", f"jumps_gt_{int(JUMP_PCT * 100)}pct"
-    keys = con.sql(f'SELECT DISTINCT market, symbol, date FROM "{view}" ORDER BY ALL').fetchall()
-    sql = DAY_SQL.format(view=view, id_col=id_col, gap=GAP_SECONDS, jump=JUMP_PCT)
+    keys = con.sql(f"SELECT DISTINCT market, symbol, date FROM {_ident(view)} ORDER BY ALL").fetchall()
+    if days is not None:
+        keys = [k for k in keys if k[2] in days]
+    sql = DAY_SQL.format(view=_ident(view), id_col=_ident(id_col), gap=GAP_SECONDS, jump=JUMP_PCT)
     rows, prev = [], {}
     for market, symbol, date in keys:
         r = query_pl(con, sql, {"market": market, "symbol": symbol, "date": date}).row(0, named=True)
@@ -127,14 +143,15 @@ def to_markdown(df: pl.DataFrame) -> str:
     return "\n".join(lines)
 
 
-def write_report(con: duckdb.DuckDBPyConnection, out: Path) -> None:
+def write_report(con: duckdb.DuckDBPyConnection, out: Path,
+                 days: Collection[dt.date] | None = None) -> None:
     parts = ["# Data-quality report", "",
              "Derived counts only; no raw Binance data. "
              "Contains data from Binance Vision, CC BY-NC-SA 4.0.", ""]
     for view, id_col in (("aggTrades", "agg_trade_id"), ("trades", "trade_id")):
         if view not in views(con):
             continue
-        rep = quality_report(con, view, id_col).drop(["first_ts", "last_ts"])
+        rep = quality_report(con, view, id_col, days).drop(["first_ts", "last_ts"])
         issues = flag_issues(rep)
         parts += [f"## {view}", "",
                   f"{rep.height} market-symbol-days; {issues.height} with a flag.", "",

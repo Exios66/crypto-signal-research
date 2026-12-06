@@ -91,3 +91,17 @@ def test_unverified_zip_is_ignored(tmp_path):
     _write_zip(z, "x.csv", SPOT_ROWS)
     z.with_name(z.name + ".CHECKSUM").unlink()
     assert convert(raw=raw, out_root=tmp_path / "pq") == 0
+
+
+def test_daily_zip_keeps_only_its_own_date(tmp_path):
+    """A row stamped after midnight inside the 2026-11-01 zip must not create the
+    2026-11-02 partition (which would then make the real 11-02 zip look converted)."""
+    raw, out = tmp_path / "raw", tmp_path / "pq"
+    next_day_us = (MOMENT_MS + 86_400_000) * 1000
+    rows = SPOT_ROWS + f"102,2256.00,0.020,13,13,{next_day_us},True,True\n".encode()
+    z = raw / "spot/daily/aggTrades/ETHUSDT/ETHUSDT-aggTrades-2026-11-01.zip"
+    _write_zip(z, "ETHUSDT-aggTrades-2026-11-01.csv", rows)
+    assert convert(raw=raw, out_root=out) == 1
+    base = out / "aggTrades/market=spot/symbol=ETHUSDT"
+    assert (base / "date=2026-11-01/part-0.parquet").exists()
+    assert not (base / "date=2026-11-02").exists()

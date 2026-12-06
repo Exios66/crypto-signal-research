@@ -16,6 +16,7 @@ seller), so the trade's sign is -1.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import io
 import logging
 import sys
@@ -106,12 +107,23 @@ def out_dataset_name(dataset: str, interval: str | None) -> str:
 
 def write_partitions(df: pl.DataFrame, dataset: str, market: str, symbol: str,
                      root: Path | None = None, force: bool = False,
-                     interval: str | None = None) -> list[Path]:
-    """De-duplicate, split by UTC date of the row time column, write one file per date."""
+                     interval: str | None = None, only_date: dt.date | None = None) -> list[Path]:
+    """De-duplicate, split by UTC date of the row time column, write one file per date.
+
+    ``only_date`` (set for daily zips) keeps only rows dated to the zip's own day, so a
+    stray row stamped just past midnight cannot create, and then block, the next
+    day's partition.
+    """
     ts = TS_COL[dataset]
     out_ds = out_dataset_name(dataset, interval)
     df = df.unique(subset=[ID_COL[dataset]], keep="first", maintain_order=True).sort(ts)
     df = df.with_columns(pl.col(ts).dt.date().alias("_date"))
+    if only_date is not None:
+        stray = df.filter(pl.col("_date") != only_date).height
+        if stray:
+            log.warning("%s %s %s %s: dropped %d row(s) not dated %s", dataset, market, symbol,
+                        only_date, stray, only_date)
+        df = df.filter(pl.col("_date") == only_date)
     written = []
     for (date,), part in df.group_by("_date", maintain_order=True):
         out_dir = partition_dir(out_ds, market, symbol, date, root)
@@ -146,13 +158,18 @@ def iter_raw_zips(raw: Path, dataset: str | None, market: str | None, symbol: st
             yield z, mkt, ds, sym, interval
 
 
+def zip_date(z: Path) -> dt.date | None:
+    """The day a daily zip covers (``SYMBOL-<x>-YYYY-MM-DD.zip``); None for monthly zips."""
+    try:
+        return dt.date.fromisoformat("-".join(z.stem.rsplit("-", 3)[-3:]))
+    except ValueError:
+        return None
+
+
 def expected_partitions_exist(z: Path, out_dataset: str, mkt: str, sym: str, root: Path | None) -> bool:
     """Cheap skip test for daily zips: is the matching date partition already written?"""
-    stem = z.stem  # SYMBOL-<x>-YYYY-MM-DD
-    date = stem.rsplit("-", 3)[-3:]
-    if len(date) == 3 and len(date[0]) == 4 and len(date[2]) == 2:
-        return (partition_dir(out_dataset, mkt, sym, "-".join(date), root) / "part-0.parquet").exists()
-    return False
+    d = zip_date(z)
+    return d is not None and (partition_dir(out_dataset, mkt, sym, d, root) / "part-0.parquet").exists()
 
 
 def convert(dataset: str | None = None, market: str | None = None, symbol: str | None = None,
@@ -163,7 +180,7 @@ def convert(dataset: str | None = None, market: str | None = None, symbol: str |
                                                    out_root):
             continue
         df = read_zip(z, mkt, ds)
-        written = write_partitions(df, ds, mkt, sym, out_root, force, interval)
+        written = write_partitions(df, ds, mkt, sym, out_root, force, interval, zip_date(z))
         log.info("%s -> %d partition(s), %d rows", z.name, len(written), df.height)
         n += len(written)
     return n
