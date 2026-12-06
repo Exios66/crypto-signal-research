@@ -46,9 +46,10 @@ after trading costs?
 | H1 | Flow imbalance | `(buy vol − sell vol) / total vol` over 1, 5, 30, 60 s | **positive** (continuation) | spot, futures | 1–300 s |
 | H2 | Basis | `log(fut) − log(spot)`, z-scored over a rolling 3600 s (min 600 s) | **negative** | **futures** | 1–300 s |
 | H3 | Large-trade reversal | trades ≥ 99.9th percentile of size on the previous UTC day, signed by side, decayed with τ = 60 s | **negative** (reversal) | spot, futures | 1–300 s |
+| H4 | Basis, spot leg | as H2 | **positive** (futures lead spot) | **spot** | 1–300 s |
 
-H2 is registered on futures returns only. On spot the basis is an input to the ridge
-model (which estimates its own sign) but is not a hypothesis test.
+H4 was added after exploring development days (see section 11); H1–H3 were declared
+before any development result was computed.
 
 ## 5. Method
 
@@ -80,9 +81,10 @@ model (which estimates its own sign) but is not a hypothesis test.
   positive). A hypothesis succeeds at a horizon only on this rule; an interval
   excluding zero with the wrong sign is a failure of the hypothesis.
 * The full grid (hypotheses × horizons × markets × symbols) is reported. With this
-  many cells some will pass by chance, so a hypothesis is called **supported** only if
+  many cells some will pass by chance, so a feature is called **supported** only if
   it passes at two or more horizons in at least three of the four symbol × market
-  cells (for H2: both futures cells).
+  cells (for H2 and H4, which cover two cells: in both). H1 is supported if at least
+  two of its four flow windows are. The verdicts are computed by `src/csr/report.py`.
 * **Economic success** (secondary): positive net P&L of the frozen best variant on the
   holdout, and a development deflated Sharpe ratio above 0.95.
 
@@ -135,3 +137,15 @@ as a positive one, with all tables.
 Any change after the `prereg-v1` tag is listed here with date and reason.
 
 * (none yet)
+
+## 11. Amendments before freezing
+
+Changes made after development-day results were seen, before the tag. Development
+days exist to choose settings; the holdout remains untouched and is the only
+confirmatory test.
+
+* **2026-12-06, H4 added.** On development days the basis z-score had a mean daily IC
+  of about +0.2 with 5-second **spot** returns (still about +0.15 with entry delayed one
+  bar), i.e. futures lead spot. H2 as declared covers futures only, so the spot leg is
+  registered as its own hypothesis with the sign seen on development days. Its
+  development-day result is therefore not evidence; only the holdout is.

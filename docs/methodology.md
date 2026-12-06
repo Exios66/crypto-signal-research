@@ -70,9 +70,9 @@ the `stale` flag below, not by deleting data.
 
 | Feature | Definition | Registered sign |
 |---|---|---|
-| `flow_<w>s`, w ∈ {1, 5, 30, 60} | `(Σ buy vol − Σ sell vol) / Σ vol` over the `w` bars ending at `t`; 0 when no bar in the window traded (detected with an integer count, since rolling float sums leave ~1e-17 residues) | + (continuation), both markets |
-| `basis_z` | `basis = log fut_last − log spot_last`, z-scored over 3600 bars (≥ 600), null when the rolling std is 0 or either leg is stale | − on **futures** returns only (a rich future cheapens); on spot it enters ridge, which fits its own sign |
-| `large_rev` | threshold = 99.9th percentile of trade size on the **previous UTC day**; `x_t` = Σ side of trades at or above it in bar `t`; `f_t = e^{−1/60} f_{t−1} + x_t` (exact recursion via `scipy.signal.lfilter`); null on the first day of data | − (reversal), both markets |
+| `flow_<w>s`, w ∈ {1, 5, 30, 60} | `(Σ buy vol − Σ sell vol) / Σ vol` over the `w` bars ending at `t`; 0 when no bar in the window traded (detected with an integer count, since rolling float sums leave ~1e-17 residues) | + (H1: continuation), both markets |
+| `basis_z` | `basis = log fut_last − log spot_last`, z-scored over 3600 bars (≥ 600), null when the rolling std is 0 or either leg is stale | − on futures returns (H2: a rich future cheapens); + on spot returns (H4: futures lead spot) |
+| `large_rev` | threshold = 99.9th percentile of trade size on the **previous UTC day**; `x_t` = Σ side of trades at or above it in bar `t`; `f_t = e^{−1/60} f_{t−1} + x_t` (exact recursion via `scipy.signal.lfilter`); null on the first day of data | − (H3: reversal), both markets |
 
 Features are built day by day and concatenated so rolling windows and the decay run
 across midnight. The holdout build uses the last development day as warm-up.

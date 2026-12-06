@@ -56,9 +56,9 @@ def test_dev_pipeline_end_to_end(study, tmp_path, monkeypatch):
 
     cmd_eval(study, args)
     ic = pl.read_csv(res / "dev_ic.csv")
-    # spot: 4 flow + large_rev + ridge; futures adds basis_z. x 2 horizons x 2 labels
-    assert ic.height == (6 + 7) * 2 * 2
-    assert "sign:basis_z" not in ic.filter(pl.col("market") == "spot")["model"].to_list()
+    # 4 flow + basis_z + large_rev + ridge on each market, x 2 horizons x 2 labels
+    assert ic.height == (7 + 7) * 2 * 2
+    assert "sign:basis_z" in ic.filter(pl.col("market") == "spot")["model"].to_list()
     assert set(ic["n_days"].to_list()) <= {2}
     assert (res / "dev_ic_by_vol.csv").exists()
 

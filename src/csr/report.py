@@ -13,7 +13,7 @@ import polars as pl
 
 from csr import figures
 from csr.config import Study
-from csr.features import registered_sign
+from csr.features import hypothesis, registered_sign
 
 log = logging.getLogger("csr.report")
 
@@ -44,6 +44,52 @@ def verdict(row: dict, market: str) -> str:
     if hi < 0:
         return "yes" if sign < 0 else "wrong sign"
     return "no"
+
+
+def passes(row: dict) -> bool:
+    return verdict(row, row["market"]) == "yes"
+
+
+def hypothesis_rows(ic: pl.DataFrame) -> list[list[str]]:
+    """Pre-registered rule (PREREGISTRATION.md section 6): a feature is supported if its
+    interval excludes zero with the registered sign at >= 2 horizons in >= 3 of 4 symbol x
+    market cells (all cells when the hypothesis covers only two); H1 needs >= 2 of its 4
+    flow windows supported."""
+    ic = ic.filter((pl.col("label") == "ret") & pl.col("model").str.starts_with("sign:"))
+    by_feature: dict[str, tuple[str, list[str], bool]] = {}
+    for model in figures.MODEL_STYLE:
+        feat = model.removeprefix("sign:")
+        g = ic.filter(pl.col("model") == model)
+        if g.is_empty() or model == "ridge:all":
+            continue
+        for hyp in sorted({hypothesis(feat, m) for m in g["market"].unique()} - {None}):
+            cells, n_ok = [], 0
+            for sym, mkt in figures.PANELS:
+                if hypothesis(feat, mkt) != hyp:
+                    continue
+                gc = g.filter((pl.col("symbol") == sym) & (pl.col("market") == mkt))
+                k = sum(passes(r) for r in gc.iter_rows(named=True))
+                cells.append(f"{sym.removesuffix('USDT')} {mkt} {k}/{gc.height}")
+                n_ok += k >= 2
+            need = 3 if len(cells) == 4 else len(cells)
+            by_feature[f"{hyp}:{feat}"] = (hyp, cells, n_ok >= need)
+    rows = []
+    for key, (hyp, cells, ok) in by_feature.items():
+        feat = key.split(":", 1)[1]
+        word = "supported" if ok else "not supported"
+        rows.append([hyp, f"`{feat}`", ", ".join(cells), word if hyp == "H1" else f"**{word}**"])
+    h1 = [ok for (hyp, _, ok) in by_feature.values() if hyp == "H1"]
+    if h1:
+        rows.append(["H1", "flow (any 2 of 4 windows)", f"{sum(h1)}/4 windows supported",
+                     "**supported**" if sum(h1) >= 2 else "**not supported**"])
+    return sorted(rows, key=lambda r: r[0])
+
+
+def hypothesis_section(ic: pl.DataFrame) -> list[str]:
+    return ["Cells list, per symbol x market, the horizons at which the 95% interval "
+            "excludes zero with the registered sign.", "",
+            md_table(["hypothesis", "feature", "horizons passing", "verdict"], hypothesis_rows(ic)),
+            ""]
 
 
 def ic_section(ic: pl.DataFrame, segment: str) -> list[str]:
@@ -138,6 +184,9 @@ def build(study: Study, results: Path) -> None:
         figures.ic_by_horizon(ic, fig_dir / "dev_ic_by_horizon.png",
                               title="Signal decay on development days: mean daily IC by horizon")
         figures.skip_label_check(ic, fig_dir / "dev_ic_skip_label.png")
+        md += ["## Hypotheses on development days", "",
+               "The pre-registered success rule applied to development days. Informative only: "
+               "the confirmatory test is the holdout.", "", *hypothesis_section(ic)]
         md += ["## Information coefficients (development days)", "",
                "Mean daily Spearman IC of walk-forward predictions. **Bold**: the block-bootstrap "
                "95% interval excludes zero.", "", *ic_section(ic, "dev")]
@@ -168,6 +217,7 @@ def build(study: Study, results: Path) -> None:
         figures.ic_by_day(daily.filter(*flt), ic.filter(*flt), fig_dir / "holdout_ic_by_day.png",
                           "Holdout daily IC: ridge, BTC futures, 30 s")
         md += ["## Holdout (opened once, after prereg-v1)", "",
+               "### Hypotheses", "", *hypothesis_section(ic), "### All cells", "",
                *holdout_section(ic, pl.read_csv(hs) if hs.exists() else None)]
     (results / "summary.md").write_text("\n".join(md))
     log.info("wrote %s and %s", results / "summary.md", fig_dir)
