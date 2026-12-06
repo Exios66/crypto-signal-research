@@ -1,0 +1,3 @@
+pnl,symbol,market,horizon_s,quantile,n_trials,var_sharpes,sharpe_daily,sharpe_annual,sr0,t_obs,skew,kurt,dsr
+gross,ETHUSDT,spot,30,0.900000,60,1.333883,4.452684,85.068416,2.708721,34,0.109576,3.203536,0.998475
+net,BTCUSDT,futures,300,0.999000,60,7.602835,-0.260699,-4.980648,6.466856,34,-0.058195,9.996040,0.000000
