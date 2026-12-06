@@ -12,15 +12,15 @@ from pathlib import Path
 
 import polars as pl
 
-from csr.config import Study, assert_holdout_unlocked
+from csr.config import Study, assert_holdout_unlocked, is_holdout_day
 from qdata.paths import derived_root, partition_dir
 
 TRADE_COLS = ["agg_trade_id", "ts", "price", "quantity", "side"]
 
 
 def _guard(days: list[dt.date], study: Study) -> None:
-    dev = set(study.dev_days)
-    if any(d not in dev for d in days):
+    """Holdout days (by the repository's canonical window, not the loaded config) are locked."""
+    if any(is_holdout_day(d) for d in days):
         assert_holdout_unlocked()
 
 
