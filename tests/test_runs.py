@@ -17,3 +17,10 @@ def test_budget_counts_distinct_variants(tmp_path):
         log_run({"segment": "dev", "variant": "new"}, path, budget=3)
     # latest Sharpe per variant: 0.05 (overwritten), 0.1, 0.2
     assert sharpe_variance(path) == pytest.approx(np.var([0.05, 0.1, 0.2], ddof=1))
+
+
+def test_nearby_thresholds_are_distinct_variants():
+    a = variant_key("ridge", "all", 30, 0.0001234561, "spot", "BTCUSDT")
+    b = variant_key("ridge", "all", 30, 0.0001234569, "spot", "BTCUSDT")
+    assert a != b
+    assert variant_key("ridge", "all", 30, 0.99, "spot", "BTCUSDT").count("thr=0.99|") == 1

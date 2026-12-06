@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import fcntl
 from pathlib import Path
 
 import numpy as np
@@ -17,7 +18,7 @@ from csr.config import REPO_ROOT
 
 RUNS_CSV = REPO_ROOT / "results" / "runs.csv"
 FIELDS = ["logged_at", "segment", "variant", "model", "feature", "horizon_s", "threshold",
-          "market", "symbol", "mean_ic", "sharpe_daily", "n_days", "notes"]
+          "market", "symbol", "mean_ic", "sharpe_daily", "sharpe_daily_gross", "n_days", "notes"]
 
 
 class BudgetExceeded(RuntimeError):
@@ -26,7 +27,8 @@ class BudgetExceeded(RuntimeError):
 
 def variant_key(model: str, feature: str, horizon_s: int, threshold: float | None,
                 market: str, symbol: str) -> str:
-    thr = "na" if threshold is None else f"{threshold:g}"
+    # repr() is the shortest string that round-trips, so distinct thresholds never share a key.
+    thr = "na" if threshold is None else repr(float(threshold))
     return f"{model}|{feature}|{horizon_s}s|thr={thr}|{market}|{symbol}"
 
 
@@ -42,20 +44,31 @@ def n_variants(path: Path = RUNS_CSV, segment: str = "dev") -> int:
 
 
 def log_run(row: dict, path: Path = RUNS_CSV, budget: int | None = None) -> None:
-    """Append one row. Raises BudgetExceeded if it would push past ``budget`` variants."""
+    """Append one row. Raises BudgetExceeded if it would push past ``budget`` variants.
+
+    The budget check and the append happen under an exclusive file lock, so two
+    processes logging at once cannot both slip under the budget.
+    """
     row = {k: row.get(k, "") for k in FIELDS}
     row["logged_at"] = row["logged_at"] or dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
-    if budget is not None:
-        seen = {r["variant"] for r in read_runs(path) if r["segment"] == row["segment"]}
-        if row["variant"] not in seen and len(seen) >= budget:
-            raise BudgetExceeded(f"variant budget of {budget} used up; not logging {row['variant']}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    new = not path.exists()
-    with path.open("a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
-        if new:
-            w.writeheader()
-        w.writerow(row)
+    with path.open("a+", newline="") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            f.seek(0)
+            existing = list(csv.DictReader(f))
+            if budget is not None:
+                seen = {r["variant"] for r in existing if r["segment"] == row["segment"]}
+                if row["variant"] not in seen and len(seen) >= budget:
+                    raise BudgetExceeded(
+                        f"variant budget of {budget} used up; not logging {row['variant']}")
+            f.seek(0, 2)
+            w = csv.DictWriter(f, fieldnames=FIELDS)
+            if f.tell() == 0:
+                w.writeheader()
+            w.writerow(row)
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def sharpe_variance(path: Path = RUNS_CSV, segment: str = "dev") -> float:

@@ -41,20 +41,26 @@ class BacktestResult:
         return float(self.traded_notional.sum() / max(len(self.units), 1))
 
 
-def hold_signal(pred: np.ndarray, horizon: int, threshold: float) -> np.ndarray:
-    """Target position in {-1, 0, +1}: enter on |pred| > threshold when flat, hold h bars."""
+def hold_signal(pred: np.ndarray, horizon: int, threshold: float,
+                can_enter: np.ndarray | None = None) -> np.ndarray:
+    """Target position in {-1, 0, +1}: enter on |pred| > threshold when flat, hold h bars.
+
+    ``can_enter`` (bool per bar) blocks entries, e.g. on stale bars during an outage.
+    """
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1 bar, got {horizon}")
     pred = np.asarray(pred, float)
     n = pred.size
+    ok = np.ones(n, bool) if can_enter is None else np.asarray(can_enter, bool)
+    with np.errstate(invalid="ignore"):
+        candidates = np.flatnonzero(ok & np.isfinite(pred) & (np.abs(pred) > threshold) & (pred != 0))
     target = np.zeros(n, dtype=np.int8)
-    t = 0
-    while t < n:
-        p = pred[t]
-        if np.isfinite(p) and abs(p) > threshold and p != 0:
-            end = min(t + horizon, n)
-            target[t:end] = 1 if p > 0 else -1
-            t = end
-        else:
-            t += 1
+    i = 0
+    while i < candidates.size:  # one iteration per trade, not per bar
+        t = candidates[i]
+        end = min(t + horizon, n)
+        target[t:end] = 1 if pred[t] > 0 else -1
+        i = np.searchsorted(candidates, end, side="left")
     return target
 
 

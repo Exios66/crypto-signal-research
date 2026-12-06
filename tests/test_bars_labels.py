@@ -50,3 +50,17 @@ def test_forward_returns():
 
 def test_label_end():
     assert label_end(np.array([0]), 300)[0] == 301 * 10**9
+
+
+def test_skip_one_bar_label():
+    bars = pl.DataFrame({
+        "ts": pl.datetime_range(T0, T0 + dt.timedelta(seconds=5), "1s", time_unit="ns",
+                                time_zone="UTC", eager=True),
+        "last": [100.0, 101.0, 103.0, 102.0, 104.0, 105.0],
+    })
+    out = forward_returns(bars, [2], skip=1)
+    got = out["ret_2s_skip1"].to_list()
+    assert math.isclose(got[0], math.log(102 / 101))   # enter at bar 1, exit at bar 3
+    assert math.isclose(got[2], math.log(105 / 102))
+    assert got[3] is None and got[4] is None and got[5] is None
+    assert label_end(np.array([0]), 2, skip=1)[0] == 4 * 1_000_000_000

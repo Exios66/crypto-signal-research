@@ -37,7 +37,10 @@ newey_west_lags = 5
 seed = 20261206
 
 [search]
+# Grid: model x horizons (5) x threshold_quantiles (3) x markets (2) x symbols (2) = 60.
 variant_budget = 60
+model = "ridge:all"
+threshold_quantiles = [0.9, 0.99, 0.999]   # of |prediction| over earlier out-of-sample days
 
 [costs]
 # Look these up on the day of the pre-registration and cite the page + date.

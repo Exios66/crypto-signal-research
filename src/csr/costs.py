@@ -16,8 +16,14 @@ taker fee + this half spread, and robustness repeats everything with costs doubl
 
 from __future__ import annotations
 
+import datetime as dt
+from pathlib import Path
+
 import numpy as np
 import polars as pl
+
+from csr.config import Study
+from csr.data import load_trades
 
 
 def bounce_half_spread(trades: pl.DataFrame, max_gap_ms: float = 100.0) -> dict[str, float]:
@@ -46,3 +52,40 @@ def roll_half_spread(prices: np.ndarray) -> float:
         return float("nan")
     c = np.cov(dp[1:], dp[:-1])[0, 1]
     return float(np.sqrt(-c) / p.mean()) if c < 0 else float("nan")
+
+
+def measure(study: Study, days: list[dt.date], results: Path) -> pl.DataFrame:
+    """Both estimators per market x symbol x day; writes half_spreads(_daily).csv.
+
+    The pre-registered half spread is the median of the daily bounce estimates,
+    entered by hand in configs/study.toml so the frozen value is explicit.
+    """
+    rows = []
+    for sym in study["data"]["symbols"]:
+        for mkt in study["data"]["markets"]:
+            for d in days:
+                t = load_trades(mkt, sym, [d], study)
+                b = bounce_half_spread(t)
+                rows.append({"market": mkt, "symbol": sym, "date": d,
+                             "bounce_bps": 1e4 * b["half_spread"], "n_pairs": b["n_pairs"],
+                             "roll_bps": 1e4 * roll_half_spread(t["price"].to_numpy()),
+                             "tick_bps": 1e4 * tick_size(t["price"].to_numpy()) / t["price"].median()})
+    daily = pl.DataFrame(rows)
+    summary = daily.group_by("market", "symbol", maintain_order=True).agg(
+        pl.col("bounce_bps").median().alias("half_spread_bps"),
+        pl.col("bounce_bps").quantile(0.9).alias("bounce_p90_bps"),
+        pl.col("roll_bps").median().alias("roll_bps"),
+        pl.col("tick_bps").median().alias("tick_bps"),
+        pl.len().alias("n_days"),
+    )
+    results.mkdir(parents=True, exist_ok=True)
+    daily.write_csv(results / "half_spreads_daily.csv", float_precision=6)
+    summary.write_csv(results / "half_spreads.csv", float_precision=6)
+    return summary
+
+
+def tick_size(prices: np.ndarray) -> float:
+    """Smallest positive price increment seen (the tick, for liquid symbols)."""
+    d = np.round(np.diff(np.unique(np.round(np.asarray(prices, float), 8))), 8)
+    d = d[d > 0]
+    return float(d.min()) if d.size else float("nan")

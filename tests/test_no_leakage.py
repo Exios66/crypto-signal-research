@@ -75,3 +75,43 @@ def test_truncating_future_does_not_change_past_features(data, cut_hours):
         np.testing.assert_array_equal(a[c].to_numpy(), b[c].to_numpy(), err_msg=c)
     # and the future really did change, so the test has teeth
     assert not full.filter(~past)["flow_60s"].equals(scrambled.filter(~past)["flow_60s"])
+
+
+def test_pipeline_feature_build_does_not_read_the_future(tmp_path, monkeypatch):
+    """The production path (day-by-day bars, previous-day thresholds, decay carried across
+    midnight) must also leave every feature before a cut unchanged when later trades change."""
+    from csr.config import Study
+    from csr.features.build import build_market
+    from qdata.paths import partition_dir
+
+    monkeypatch.setenv("QDATA_ROOT", str(tmp_path))
+    raw = Study.load().raw
+    study = Study({**raw, "window": {"start": "2026-11-01", "end": "2026-11-03", "dev_days": 3,
+                                     "holdout_days": 0}})
+    monkeypatch.setattr("csr.config.canonical_holdout_days", lambda: frozenset())
+    days = [dt.date(2026, 11, d) for d in (1, 2, 3)]
+    trades = make_trades(3, 15_000, seed=3, start=days[0])
+    cut = dt.datetime(2026, 11, 3, 9, 30, tzinfo=dt.UTC)
+
+    def write(tr):
+        for (d,), part in tr.group_by(pl.col("ts").dt.date(), maintain_order=True):
+            out = partition_dir("aggTrades", "spot", "BTCUSDT", d)
+            out.mkdir(parents=True, exist_ok=True)
+            part.write_parquet(out / "part-0.parquet")
+
+    write(trades)
+    full = build_market(study, "spot", "BTCUSDT", days, None)
+    late = pl.col("ts") >= cut
+    write(trades.with_columns(
+        pl.when(late).then(pl.col("quantity") * 1000).otherwise(pl.col("quantity")).alias("quantity"),
+        pl.when(late).then(-pl.col("side")).otherwise(pl.col("side")).alias("side"),
+        pl.when(late).then(pl.col("price") * 2).otherwise(pl.col("price")).alias("price"),
+    ))
+    scrambled = build_market(study, "spot", "BTCUSDT", days, None)
+    feats = [c for c in full.columns if not c.startswith("ret_")]
+    a = full.filter(pl.col("ts") < cut).select(feats)
+    b = scrambled.filter(pl.col("ts") < cut).select(feats)
+    for c in feats:
+        np.testing.assert_array_equal(a[c].to_numpy(), b[c].to_numpy(), err_msg=c)
+    assert not full.filter(~(pl.col("ts") < cut))["large_rev"].equals(
+        scrambled.filter(~(pl.col("ts") < cut))["large_rev"])

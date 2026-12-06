@@ -66,3 +66,14 @@ def test_daily_returns_sum_to_total():
     res = run_backtest(price, np.array([1, 1, -1, 0]), 0.0)
     r = daily_returns(res, np.array([0, 0, 1, 1]))
     assert math.isclose(r.sum(), res.equity[-1])
+
+
+def test_hold_signal_rejects_zero_horizon():
+    with pytest.raises(ValueError):
+        hold_signal(np.array([1.0, 2.0]), 0, 0.5)
+
+
+def test_hold_signal_blocks_entries_where_not_allowed():
+    pred = np.array([2.0, 2.0, 2.0, 0.0, 0.0])
+    can = np.array([False, True, True, True, True])
+    assert hold_signal(pred, 2, 1.0, can).tolist() == [0, 1, 1, 0, 0]
