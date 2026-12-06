@@ -217,24 +217,6 @@ def ic_by_vol(tbl: pl.DataFrame, out: Path, model: str = "ridge:all") -> Path:
     return _finish(fig, out, "Ridge IC by day-volatility tercile")
 
 
-def ic_by_day(daily: pl.DataFrame, summary: pl.DataFrame, out: Path, title: str) -> Path:
-    """Daily IC bars for one model with the mean and its 95% bootstrap interval."""
-    d = daily.sort("date")
-    s = summary.row(0, named=True)
-    fig, ax = plt.subplots(figsize=(7.5, 3.4), layout="constrained")
-    x = np.arange(d.height)
-    ic = d["ic"].to_numpy()
-    ax.bar(x, ic, width=0.7, color=np.where(ic >= 0, BLUE, "#9c9c9c"))
-    ax.axhspan(s["ic_lo"], s["ic_hi"], color=BLUE, alpha=0.12, lw=0, label="95% interval of the mean")
-    ax.axhline(s["mean_ic"], color=INK, lw=1.4, label=f"mean IC = {s['mean_ic']:+.4f}")
-    ax.axhline(0, color=INK_2, lw=0.8)
-    step = max(1, d.height // 10)
-    ax.set_xticks(x[::step], [str(v)[5:] for v in d["date"].to_list()[::step]])
-    ax.set_ylabel("daily Spearman IC")
-    ax.legend(loc="best", fontsize=8)
-    return _finish(fig, out, title)
-
-
 def _cell(sym: str, mkt: str) -> str:
     return f"{sym.removesuffix('USDT')} {mkt}"
 
@@ -279,14 +261,15 @@ def dev_vs_holdout(dev: pl.DataFrame, hold: pl.DataFrame, out: Path) -> Path:
     return _finish(fig, out, "Development vs holdout IC, every model x horizon x symbol")
 
 
-FAMILY_OF = {"H1 flow (5 s window)": ("sign:flow_5s", ("spot", "futures")),
-             "H2 basis, futures (−)": ("sign:basis_z", ("futures",)),
+FAMILY_OF = {"H1 flow continuation (5 s window, +)": ("sign:flow_5s", ("spot", "futures")),
+             "H2 basis on futures (−)": ("sign:basis_z", ("futures",)),
              "H3 large-trade reversal (−)": ("sign:large_rev", ("spot", "futures")),
-             "H4 basis, spot (+)": ("sign:basis_z", ("spot",))}
+             "H4 basis on spot (+)": ("sign:basis_z", ("spot",))}
 
 
 def hypothesis_forest(ic: pl.DataFrame, verdict, out: Path, title: str) -> Path:
-    """One column per hypothesis: IC and 95% interval by cell and horizon, coloured by the
+    """One column per hypothesis: IC of registered sign x feature (so right of zero is the
+    registered direction) with its 95% interval by cell and horizon, coloured by the
     pre-registered verdict (registered sign / wrong sign / interval spans zero)."""
     ic = ic.filter(pl.col("label") == "ret")
     style = {"yes": (BLUE, "o", "interval excludes 0, registered sign"),
@@ -302,7 +285,7 @@ def hypothesis_forest(ic: pl.DataFrame, verdict, out: Path, title: str) -> Path:
             g = ic.filter((pl.col("symbol") == sym) & (pl.col("market") == mkt)
                           & (pl.col("model") == model)).sort("horizon_s")
             for r in g.iter_rows(named=True):
-                v = verdict(r, mkt)
+                v = verdict(r)
                 color, marker, lab = style[v]
                 ax.hlines(y, r["ic_lo"], r["ic_hi"], color=color, lw=1.6)
                 ax.scatter(r["mean_ic"], y, color=color, marker=marker, s=30, zorder=3,
@@ -316,7 +299,7 @@ def hypothesis_forest(ic: pl.DataFrame, verdict, out: Path, title: str) -> Path:
         ax.set_yticks(ticks, ylabels, fontsize=7.5)
         ax.grid(axis="y", visible=False)
         ax.set_title(hname, loc="left", fontsize=9.5)
-        ax.set_xlabel("mean daily IC")
+        ax.set_xlabel("IC of registered sign × feature")
     order = [style[k][2] for k in ("yes", "wrong sign", "no")]
     handles, labels = [], []
     for ax in axes:

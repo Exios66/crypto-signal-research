@@ -93,7 +93,8 @@ Purged walk-forward by day (López de Prado, 2018, ch. 7):
 ## 5. Models and prediction metrics
 
 - `SignModel`: prediction = registered sign × feature (nothing is fitted, so nothing can
-  overfit).
+  overfit). Its IC is therefore already oriented: positive means the feature works in the
+  registered direction, whatever that sign is.
 - `RidgeModel`: StandardScaler + Ridge (α = 1) on all six features, fitted on complete
   training rows only; it predicts NaN for rows with a missing feature.
 - **Spearman IC per day**, then the mean over test days. Average ranks for ties; NaN for
@@ -103,6 +104,11 @@ Purged walk-forward by day (López de Prado, 2018, ch. 7):
   1-second rows within a day are heavily autocorrelated.
 - **Newey-West t** of the daily IC series (Bartlett kernel, 5 lags; matches statsmodels HAC).
 - **Hit rate** over rows where prediction and outcome are both non-zero.
+- **Verdict** (`report.verdict`, PREREGISTRATION.md §6): success when the interval lies
+  above zero, *wrong sign* when it lies below, for every model. The sign is never applied a
+  second time; `tests/test_report.py` pushes features with a known direction through a
+  sign model to a verdict. (An earlier version did apply it twice; see the deviations in
+  the pre-registration.)
 
 ## 6. Strategy, costs and the search correction
 
@@ -176,7 +182,8 @@ never fed back into a model, threshold or variant choice):
   `prereg-v1` exists **and** `CSR_OPEN_HOLDOUT=1` is set **and** the `[window]` section
   matches the tagged version; any other changed section is logged as a deviation.
 - `make data` downloads and reports development days only; `make holdout` is the single
-  run that opens the rest.
+  run that opens the rest. It was run once, on 2026-12-06, after commit `a70eb34` (tag
+  `prereg-v1`) had been pushed.
 
 ## 9. Reproducibility and tests
 
@@ -192,6 +199,7 @@ never fed back into a model, threshold or variant choice):
 | `test_metrics.py` | IC and hit rate match hand values; Newey-West matches statsmodels |
 | `test_backtest.py` | cash + units × price reconciles every step; zero signal costs exactly zero |
 | `test_dsr.py` | reproduces a hand-worked deflated Sharpe |
+| `test_report.py` | the success rule: a feature with a known direction reaches the right verdict for either registered sign; the 2-horizons-in-3-of-4-cells rule |
 | `test_pipeline_smoke.py` | features → eval → search → report end to end; the holdout run scores holdout days only and is refused while locked |
 | `test_analysis.py` | the lead-lag estimator recovers a planted 2-second lead; break-even cost equals the cost when net P&L is zero |
 | `test_download.py`, `test_to_parquet.py`, `test_catalog.py` | checksums, retries, header and unit detection, own-date partitions, SQL quoting |

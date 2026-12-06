@@ -14,7 +14,7 @@ import polars as pl
 
 from csr import figures
 from csr.config import Study
-from csr.features import hypothesis, registered_sign
+from csr.features import hypothesis
 
 log = logging.getLogger("csr.report")
 
@@ -32,23 +32,22 @@ def md_table(header: list[str], rows: list[list[str]]) -> str:
     return "\n".join(out)
 
 
-def verdict(row: dict, market: str) -> str:
-    """Pre-registered rule: the 95% interval excludes zero with the expected sign."""
-    model = row["model"]
-    if not model.startswith("sign:"):
-        sign = 1.0  # ridge fits its own sign; a useful forecast has positive IC
-    else:
-        sign = registered_sign(model.removeprefix("sign:"), market)
-    lo, hi = row["ic_lo"], row["ic_hi"]
-    if lo > 0:
-        return "yes" if sign > 0 else "wrong sign"
-    if hi < 0:
-        return "yes" if sign < 0 else "wrong sign"
+def verdict(row: dict) -> str:
+    """Pre-registered rule: the 95% interval excludes zero with the registered sign.
+
+    Every prediction already carries its registered sign: a ``sign:`` model predicts
+    registered sign x feature (``csr.models.SignModel``) and ridge fits its own sign. So for
+    every model the registered direction is a *positive* IC, and an interval below zero
+    means the feature moves returns the opposite way to the one registered."""
+    if row["ic_lo"] > 0:
+        return "yes"
+    if row["ic_hi"] < 0:
+        return "wrong sign"
     return "no"
 
 
 def passes(row: dict) -> bool:
-    return verdict(row, row["market"]) == "yes"
+    return verdict(row) == "yes"
 
 
 def hypothesis_rows(ic: pl.DataFrame) -> list[list[str]]:
@@ -88,7 +87,8 @@ def hypothesis_rows(ic: pl.DataFrame) -> list[list[str]]:
 
 def hypothesis_section(ic: pl.DataFrame) -> list[str]:
     return ["Cells list, per symbol x market, the horizons at which the 95% interval "
-            "excludes zero with the registered sign.", "",
+            "excludes zero with the registered sign. Single features are scored as registered "
+            "sign x feature, so a positive IC is the registered direction.", "",
             md_table(["hypothesis", "feature", "horizons passing", "verdict"], hypothesis_rows(ic)),
             ""]
 
@@ -157,7 +157,7 @@ def holdout_section(ic: pl.DataFrame, strat: pl.DataFrame | None) -> list[str]:
     for r in ic.sort("symbol", "market", "model", "horizon_s").iter_rows(named=True):
         rows.append([r["symbol"], r["market"], f"`{r['model']}`", f"{r['horizon_s']}s",
                      _fmt(r["mean_ic"]), f"[{_fmt(r['ic_lo'])}, {_fmt(r['ic_hi'])}]",
-                     verdict(r, r["market"])])
+                     verdict(r)])
     out = ["Primary metric: mean daily Spearman IC on the holdout days, block-bootstrap 95% "
            "interval; success = interval excludes zero with the registered sign.", "",
            md_table(["symbol", "market", "model", "horizon", "mean IC", "95% interval", "success"],
@@ -250,7 +250,8 @@ def build(study: Study, results: Path) -> None:
     if (results / "dev_ic.csv").exists():
         ic = pl.read_csv(results / "dev_ic.csv")
         figures.ic_by_horizon(ic, fig_dir / "dev_ic_by_horizon.png",
-                              title="Signal decay on development days: mean daily IC by horizon")
+                              title="Signal decay on development days: mean daily IC by horizon "
+                                    "(single features × registered sign)")
         figures.skip_label_check(ic, fig_dir / "dev_ic_skip_label.png")
         figures.hypothesis_forest(ic, verdict, fig_dir / "dev_hypotheses.png",
                                   "Pre-registered hypotheses on development days")
@@ -291,14 +292,9 @@ def build(study: Study, results: Path) -> None:
         ic = pl.read_csv(results / "holdout_ic.csv")
         hs = results / "holdout_strategy.csv"
         figures.ic_by_horizon(ic, fig_dir / "holdout_ic_by_horizon.png",
-                              title="Holdout: mean daily IC by horizon")
+                              title="Holdout: mean daily IC by horizon (single features × registered sign)")
         figures.hypothesis_forest(ic, verdict, fig_dir / "holdout_hypotheses.png",
                                   "Pre-registered hypotheses on the holdout (confirmatory test)")
-        daily = pl.read_csv(results / "holdout_daily_ic.csv", try_parse_dates=True)
-        sel = dict(symbol="BTCUSDT", market="futures", horizon_s=30, model="ridge:all", label="ret")
-        flt = [pl.col(k) == v for k, v in sel.items()]
-        figures.ic_by_day(daily.filter(*flt), ic.filter(*flt), fig_dir / "holdout_ic_by_day.png",
-                          "Holdout daily IC: ridge, BTC futures, 30 s")
         md += ["## Holdout (opened once, after prereg-v1)", "", "### Hypotheses", "",
                *hypothesis_section(ic)]
         if (results / "dev_ic.csv").exists():

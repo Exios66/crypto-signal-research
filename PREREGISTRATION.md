@@ -1,10 +1,11 @@
 # Pre-registration: crypto signal research study
 
-> **Status: complete, not yet frozen.** The plan is frozen by tagging the commit that
-> holds this file and `configs/study.toml` as `prereg-v1` and pushing the tag, **before**
-> any holdout day is read. The code refuses holdout data until that tag exists,
-> `CSR_OPEN_HOLDOUT=1` is set and the `[window]` section is unchanged
-> ([`src/csr/config.py`](src/csr/config.py)). Implementation details:
+> **Status: frozen.** This plan and `configs/study.toml` were frozen at commit `a70eb34`
+> (tag `prereg-v1`), pushed to `main` on 2026-12-06 before any holdout day was
+> downloaded. The code refuses holdout data unless that tag exists, `CSR_OPEN_HOLDOUT=1`
+> is set and the `[window]` section is unchanged ([`src/csr/config.py`](src/csr/config.py)).
+> The holdout was then run once; results are in [`docs/report.md`](docs/report.md).
+> Changes since the freeze are listed in section 10. Implementation details:
 > [`docs/methodology.md`](docs/methodology.md).
 
 ## 1. Question
@@ -136,7 +137,22 @@ as a positive one, with all tables.
 
 Any change after the `prereg-v1` tag is listed here with date and reason.
 
-* (none yet)
+* **2026-12-06, success-rule implementation corrected (found after the holdout run).**
+  A `sign:` model predicts *registered sign x feature*, so its IC is already oriented:
+  positive means the feature moves returns in the registered direction. The function
+  that applied section 6 (`report.verdict`) multiplied by the registered sign a second
+  time, which reversed the verdict for the two negative-sign hypotheses, H2 and H3, on
+  both development and holdout days. H1, H4, ridge and every strategy number were
+  unaffected (sign +1, or no sign involved). The rule in section 6 is unchanged; the code
+  now implements it as written, with tests that run a feature with a known direction
+  through a sign model to a verdict (`tests/test_report.py`). Raw-feature ICs computed
+  directly from the feature tables confirm the corrected direction. For the record, the
+  uncorrected code reported H2 *supported* and H3 *not supported* on the holdout; under the
+  registered rule H2 is **not supported** (wrong sign) and H3 is **supported**. No model,
+  feature, threshold or data choice was changed.
+* **2026-12-06, descriptive analyses added after the holdout run** (lead-lag, break-even
+  cost, daily activity; `src/csr/analysis.py`). They are labelled as complementary in
+  the report and enter no verdict.
 
 ## 11. Amendments before freezing
 
