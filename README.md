@@ -4,11 +4,25 @@
 large trades predict BTC and ETH returns over 1 second to 5 minutes, out of
 sample and after trading costs?
 
-**Result.** Not yet. Development-day results (days 1-40, where settings were
-chosen) are in [`results/SUMMARY.md`](results/SUMMARY.md); they are not the test.
-The plan is pre-registered in [`PREREGISTRATION.md`](PREREGISTRATION.md) and will be
-frozen at git tag `prereg-v1` before any holdout day is read. The holdout result
-will be reported whatever it shows.
+**Result.** The test (holdout days 41-60) has not been run yet. The plan is
+pre-registered in [`PREREGISTRATION.md`](PREREGISTRATION.md) and will be frozen at
+git tag `prereg-v1` before any holdout day is read; the holdout result will be
+reported whatever it shows.
+
+On the development days (1-40, where settings were chosen; full tables in
+[`results/SUMMARY.md`](results/SUMMARY.md)):
+
+* **Order flow** predicts the next seconds in the expected direction in all four
+  markets, strongest at 5 s (mean daily IC 0.09-0.13 for the 5-second window) and
+  fading by 5 minutes. The 1-second window points the wrong way at a 1-second
+  horizon; the label that skips one bar turns it positive, so that is bid-ask bounce.
+* **Basis:** spot moves toward futures (one-variable IC up to 0.21 on spot at
+  1-5 s), but futures do not revert toward spot: the pre-registered sign for the
+  futures market is wrong (IC -0.04 to 0).
+* **Large-trade reversal:** IC about 0.01, at most.
+* **After costs nothing survives.** 36 of the 40 strategy variants make money
+  before costs and none after the taker fee and half spread; the best has a daily
+  net Sharpe of -0.26 and a deflated Sharpe of 0.
 
 ## Rerun everything
 
@@ -34,8 +48,28 @@ Data goes to `$QDATA_ROOT` (default `~/quant-data/`), **outside** this repo.
 | Figures + summary | `make report` | `site/figures/`, `results/SUMMARY.md` |
 | Holdout, once, after `prereg-v1` | `make holdout` | `results/holdout_*`, `HOLDOUT_SUMMARY.md` |
 
-On the 40 development days `make all` takes about 35 minutes on a 4-core machine
-after the ~2 GB download (features 0.5 min, evaluation ~30 min).
+On the 40 development days `make all` takes about 45 minutes on a 4-core machine
+after the ~2 GB download: features 0.5 min, evaluation ~30 min (10,000-draw block
+bootstraps for 250 IC series), search 1 min, robustness 9 min.
+`make eval EVAL_ARGS=--reuse-preds` resumes an interrupted evaluation from the
+predictions it has already saved.
+
+### Performance note: the C module
+
+`make bench` times the flow-imbalance loop on 40 days of 1-second bars
+(3.46 million bars, 4-core x86_64 Linux, best of 3):
+
+| window | polars | NumPy | C | C vs NumPy | identical to NumPy |
+|---:|---:|---:|---:|---:|:---:|
+| 1 s | 0.081 s | 0.073 s | 0.014 s | 5.1x | yes |
+| 5 s | 0.079 s | 0.113 s | 0.014 s | 7.9x | yes |
+| 30 s | 0.066 s | 0.236 s | 0.035 s | 6.8x | yes |
+| 60 s | 0.075 s | 0.461 s | 0.081 s | 5.7x | yes |
+
+The C loop is 5-8x faster than the NumPy reference and matches it bit for bit,
+but the pipeline already uses polars, which is about as fast, and the whole
+feature build takes half a minute of a ~45-minute run. The time goes to the
+bootstrap, so the C module stays optional and is not wired into the pipeline.
 
 The pieces run on their own too:
 

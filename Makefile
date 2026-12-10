@@ -30,7 +30,7 @@ costs:            ## half-spread estimates on development days -> results/half_s
 	$(PY) -m csr.pipeline costs
 
 eval:             ## walk-forward predictions + IC tables on development days -> results/
-	$(PY) -m csr.pipeline eval
+	$(PY) -m csr.pipeline eval $(EVAL_ARGS)
 
 search:           ## cost-aware strategy search, variant log, deflated Sharpe -> results/
 	$(PY) -m csr.pipeline search
