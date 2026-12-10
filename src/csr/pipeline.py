@@ -150,7 +150,7 @@ def cmd_costs(study: Study, args: argparse.Namespace) -> None:
 
 # --------------------------------------------------------------------- eval etc.
 def cmd_eval(study: Study, args: argparse.Namespace) -> None:
-    evaluate.run(study, args.segment, args.results)
+    evaluate.run(study, args.segment, args.results, getattr(args, "reuse_preds", False))
 
 
 def cmd_search(study: Study, args: argparse.Namespace) -> None:
@@ -202,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--segment", choices=["dev", "holdout"], default="dev")
     p.add_argument("--results", type=Path, default=RESULTS, help="results folder (default results/)")
     p.add_argument("--figures", type=Path, help="figures folder (default site/figures/)")
+    p.add_argument("--reuse-preds", action="store_true",
+                   help="eval: resume from saved predictions newer than their features")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     study = Study.load(args.config)

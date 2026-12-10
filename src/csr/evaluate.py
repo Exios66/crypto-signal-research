@@ -127,17 +127,35 @@ def ic_rows(study: Study, preds: pl.DataFrame, meta: dict,
     return summary, daily
 
 
-def run(study: Study, segment: str, results: Path) -> tuple[pl.DataFrame, pl.DataFrame]:
+def _reusable(out: Path, features: Path, study: Study, market: str) -> bool:
+    """A saved prediction file newer than its features, with every model column."""
+    if not out.exists() or out.stat().st_mtime < features.stat().st_mtime:
+        return False
+    cols = set(pl.read_parquet_schema(out))
+    return set(model_grid(study, market)) <= cols
+
+
+def run(study: Study, segment: str, results: Path,
+        reuse_preds: bool = False) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Predictions and IC tables. ``reuse_preds`` resumes from saved predictions that are
+    newer than their feature tables (e.g. after an interrupted run); settings that change
+    the models (ridge alpha, CV) need a fresh run without it."""
     days, min_train = test_days_and_min_train(study, segment)
     summary, daily = [], []
     for sym in study["data"]["symbols"]:
         for mkt in study["data"]["markets"]:
-            df = load_segment_table(study, segment, sym, mkt)
+            df = None
             for h in study.horizons:
-                preds = predict_one(study, df, mkt, h, days, min_train)
                 out = pred_path(segment, sym, mkt, h)
-                out.parent.mkdir(parents=True, exist_ok=True)
-                preds.write_parquet(out, compression="zstd")
+                if reuse_preds and _reusable(out, feature_path(segment, sym, mkt), study, mkt):
+                    preds = pl.read_parquet(out)
+                    log.info("reusing %s", out)
+                else:
+                    if df is None:
+                        df = load_segment_table(study, segment, sym, mkt)
+                    preds = predict_one(study, df, mkt, h, days, min_train)
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    preds.write_parquet(out, compression="zstd")
                 meta = {"segment": segment, "symbol": sym, "market": mkt, "horizon_s": h}
                 s, d = ic_rows(study, preds, meta)
                 summary += s

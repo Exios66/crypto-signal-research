@@ -55,7 +55,7 @@ def study(tmp_path, monkeypatch):
     return Study(cfg)
 
 
-def test_dev_pipeline(study, tmp_path):
+def test_dev_pipeline(study, tmp_path, monkeypatch):
     res = tmp_path / "results"
     cmd_features(study, Namespace(segment="dev"))
     df = pl.read_parquet(feature_path("dev", "BTCUSDT", "futures"))
@@ -79,6 +79,13 @@ def test_dev_pipeline(study, tmp_path):
     assert ic.height == 2 * (13 + 12)
     assert "sign:basis_z" not in ic.filter(pl.col("market") == "spot")["model"].to_list()
     assert set(ic["n_days"].to_list()) <= {3}
+
+    # resuming from saved predictions reproduces the table without refitting
+    with monkeypatch.context() as m:
+        m.setattr("csr.evaluate.predict_one",
+                  lambda *a, **k: pytest.fail("refit despite saved predictions"))
+        cmd_eval(study, Namespace(segment="dev", results=res, reuse_preds=True))
+    assert pl.read_csv(res / "dev_ic.csv").equals(ic)
 
     cmd_search(study, Namespace(segment="dev", results=res))
     s = pl.read_csv(res / "dev_search.csv")
