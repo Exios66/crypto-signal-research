@@ -39,6 +39,13 @@ seed = 20261206
 [search]
 variant_budget = 60
 
+[search.grid]
+# 1 model x 5 horizons x 2 thresholds x 2 markets x 2 symbols = 40 variants (budget 60).
+# Threshold = this quantile of |prediction| over earlier out-of-sample days.
+models = ["ridge:all"]
+horizons_s = [1, 5, 30, 60, 300]
+quantiles = [0.99, 0.999]
+
 [costs]
 # Look these up on the day of the pre-registration and cite the page + date.
 spot_taker_fee = 0.0010            # TODO(session 5): verify Binance spot base-tier taker fee

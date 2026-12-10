@@ -16,6 +16,7 @@ seller), so the trade's sign is -1.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import io
 import logging
 import sys
@@ -146,13 +147,33 @@ def iter_raw_zips(raw: Path, dataset: str | None, market: str | None, symbol: st
             yield z, mkt, ds, sym, interval
 
 
+def zip_date(z: Path) -> dt.date | None:
+    """The date of a daily zip (``SYMBOL-<x>-YYYY-MM-DD.zip``); None for monthly zips."""
+    parts = z.stem.rsplit("-", 3)[-3:]
+    if len(parts) == 3 and len(parts[0]) == 4 and len(parts[2]) == 2:
+        try:
+            return dt.date(int(parts[0]), int(parts[1]), int(parts[2]))
+        except ValueError:
+            return None
+    return None
+
+
 def expected_partitions_exist(z: Path, out_dataset: str, mkt: str, sym: str, root: Path | None) -> bool:
     """Cheap skip test for daily zips: is the matching date partition already written?"""
-    stem = z.stem  # SYMBOL-<x>-YYYY-MM-DD
-    date = stem.rsplit("-", 3)[-3:]
-    if len(date) == 3 and len(date[0]) == 4 and len(date[2]) == 2:
-        return (partition_dir(out_dataset, mkt, sym, "-".join(date), root) / "part-0.parquet").exists()
-    return False
+    d = zip_date(z)
+    return d is not None and (partition_dir(out_dataset, mkt, sym, d, root) / "part-0.parquet").exists()
+
+
+def keep_own_date(df: pl.DataFrame, z: Path, dataset: str) -> pl.DataFrame:
+    """A daily zip only writes its own date: a stray row stamped on another day would
+    otherwise create that day's partition early and make its own zip look converted."""
+    d = zip_date(z)
+    if d is None:
+        return df
+    own = df.filter(pl.col(TS_COL[dataset]).dt.date() == d)
+    if own.height != df.height:
+        log.warning("%s: dropped %d row(s) dated outside %s", z.name, df.height - own.height, d)
+    return own
 
 
 def convert(dataset: str | None = None, market: str | None = None, symbol: str | None = None,
@@ -162,7 +183,7 @@ def convert(dataset: str | None = None, market: str | None = None, symbol: str |
         if not force and expected_partitions_exist(z, out_dataset_name(ds, interval), mkt, sym,
                                                    out_root):
             continue
-        df = read_zip(z, mkt, ds)
+        df = keep_own_date(read_zip(z, mkt, ds), z, ds)
         written = write_partitions(df, ds, mkt, sym, out_root, force, interval)
         log.info("%s -> %d partition(s), %d rows", z.name, len(written), df.height)
         n += len(written)

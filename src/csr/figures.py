@@ -47,33 +47,59 @@ def ic_by_horizon(ic: pl.DataFrame, out: Path, model_prefix: str = "sign:") -> P
     return _finish(fig, out)
 
 
-def holdout_ic_by_day(days: np.ndarray, ic: np.ndarray, ci: tuple[float, float], out: Path) -> Path:
-    fig, ax = plt.subplots(figsize=(7, 3))
-    ax.bar(np.arange(len(ic)), ic, color="0.55")
-    ax.axhspan(*ci, color="C0", alpha=0.2, label="95% interval of the mean")
-    ax.axhline(np.nanmean(ic), color="C0", lw=1.2, label="mean")
-    ax.axhline(0, color="0.2", lw=0.8)
-    ax.set_xticks(np.arange(len(ic)), [str(d)[5:] for d in days], rotation=90, fontsize=7)
-    ax.set_ylabel("daily Spearman IC")
-    ax.legend(fontsize=7, frameon=False)
+def daily_ic_panels(daily: pl.DataFrame, summary: pl.DataFrame, study, out: Path,
+                    horizon: int = 60) -> Path:
+    """IC by day with the mean and its bootstrap interval, one panel per hypothesis.
+
+    Uses the futures market (where all three signs are registered), both symbols,
+    and one horizon; the flow feature shown is the 5-second window.
+    """
+    models = ["sign:flow_5s", "sign:basis_z", "sign:large_rev", "ridge:all"]
+    syms = study["data"]["symbols"]
+    fig, axes = plt.subplots(len(syms), len(models), figsize=(3.6 * len(models), 2.6 * len(syms)),
+                             sharey=True, squeeze=False)
+    for i, sym in enumerate(syms):
+        for j, model in enumerate(models):
+            ax = axes[i][j]
+            sel = (pl.col("symbol") == sym) & (pl.col("market") == "futures") \
+                & (pl.col("horizon_s") == horizon) & (pl.col("model") == model)
+            d = daily.filter(sel).sort("date")
+            s = summary.filter(sel)
+            if d.height == 0 or s.height == 0:
+                ax.set_axis_off()
+                continue
+            x = np.arange(d.height)
+            ax.bar(x, d["ic"].to_numpy(), color="0.6", width=0.8)
+            lo, hi, mean = s["ic_lo"][0], s["ic_hi"][0], s["mean_ic"][0]
+            ax.axhspan(lo, hi, color="C0", alpha=0.18, lw=0)
+            ax.axhline(mean, color="C0", lw=1.2)
+            ax.axhline(0, color="0.2", lw=0.6)
+            ax.set_title(f"{sym} futures {horizon}s\n{model}", fontsize=8)
+            ticks = x[:: max(1, len(x) // 6)]
+            ax.set_xticks(ticks, [str(d["date"][k])[5:] for k in ticks], fontsize=6)
+        axes[i][0].set_ylabel("daily Spearman IC")
+    fig.suptitle("Daily IC; band = 95% block-bootstrap interval of the mean", fontsize=9)
     return _finish(fig, out)
 
 
-def gross_vs_net(gross: np.ndarray, net: np.ndarray, out: Path) -> Path:
+def gross_vs_net(dates: list, gross: np.ndarray, net: np.ndarray, out: Path,
+                 title: str = "") -> Path:
     fig, ax = plt.subplots(figsize=(7, 3))
-    ax.plot(np.cumsum(gross), label="gross")
-    ax.plot(np.cumsum(net), label="net of fees and half-spread")
+    ax.plot(dates, np.cumsum(gross), label="gross")
+    ax.plot(dates, np.cumsum(net), label="net of taker fee and half spread")
     ax.axhline(0, color="0.3", lw=0.8)
-    ax.set_xlabel("day")
     ax.set_ylabel("cumulative P&L / notional")
+    ax.set_title(title, fontsize=8)
     ax.legend(fontsize=7, frameon=False)
+    fig.autofmt_xdate()
     return _finish(fig, out)
 
 
-def sharpe_deflation(sr: float, sr0: float, dsr: float, out: Path) -> Path:
-    fig, ax = plt.subplots(figsize=(4, 3))
-    ax.bar(["best variant SR", "SR_0 (expected max\nof N null variants)"], [sr, sr0],
-           color=["C0", "0.6"])
+def sharpe_deflation(sr: float, sr0: float, dsr: float, n_variants: int, out: Path) -> Path:
+    fig, ax = plt.subplots(figsize=(4.4, 3))
+    ax.bar(["best variant\n(daily SR, net)", f"SR$_0$: expected max of\n{n_variants} null variants"],
+           [sr, sr0], color=["C0", "0.6"])
+    ax.axhline(0, color="0.3", lw=0.8)
     ax.set_ylabel("daily Sharpe")
-    ax.set_title(f"deflated Sharpe = {dsr:.2f}")
+    ax.set_title(f"deflated Sharpe ratio = {dsr:.2f}", fontsize=9)
     return _finish(fig, out)

@@ -82,7 +82,7 @@ FROM t
 
 
 def quality_report(con: duckdb.DuckDBPyConnection, view: str = "aggTrades",
-                   id_col: str = "agg_trade_id") -> pl.DataFrame:
+                   id_col: str = "agg_trade_id", dates=None) -> pl.DataFrame:
     """One row per market/symbol/date with row counts and data-quality flags.
 
     Runs one day at a time (a window over months of trades does not fit in memory)
@@ -91,6 +91,9 @@ def quality_report(con: duckdb.DuckDBPyConnection, view: str = "aggTrades",
     """
     gap_col, jump_col = f"gaps_gt_{GAP_SECONDS}s", f"jumps_gt_{int(JUMP_PCT * 100)}pct"
     keys = con.sql(f'SELECT DISTINCT market, symbol, date FROM "{view}" ORDER BY ALL').fetchall()
+    if dates is not None:
+        wanted = set(dates)
+        keys = [k for k in keys if k[2] in wanted]
     sql = DAY_SQL.format(view=view, id_col=id_col, gap=GAP_SECONDS, jump=JUMP_PCT)
     rows, prev = [], {}
     for market, symbol, date in keys:
@@ -127,14 +130,15 @@ def to_markdown(df: pl.DataFrame) -> str:
     return "\n".join(lines)
 
 
-def write_report(con: duckdb.DuckDBPyConnection, out: Path) -> None:
+def write_report(con: duckdb.DuckDBPyConnection, out: Path, dates=None) -> None:
+    """Write the markdown report; ``dates`` (optional) limits it to those days."""
     parts = ["# Data-quality report", "",
              "Derived counts only; no raw Binance data. "
              "Contains data from Binance Vision, CC BY-NC-SA 4.0.", ""]
     for view, id_col in (("aggTrades", "agg_trade_id"), ("trades", "trade_id")):
         if view not in views(con):
             continue
-        rep = quality_report(con, view, id_col).drop(["first_ts", "last_ts"])
+        rep = quality_report(con, view, id_col, dates).drop(["first_ts", "last_ts"])
         issues = flag_issues(rep)
         parts += [f"## {view}", "",
                   f"{rep.height} market-symbol-days; {issues.height} with a flag.", "",

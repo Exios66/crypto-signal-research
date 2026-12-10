@@ -25,7 +25,7 @@ from csr.data import feature_path
 from csr.features import expected_sign, flow_col
 from csr.labels import label_col, label_end
 from csr.metrics import daily_ic, hit_rate, summarize_ic
-from csr.models import RidgeModel, SignModel, walk_forward_predict
+from csr.models import RidgeModel, SignModel, UnivariateOLS, walk_forward_predict
 from qdata.paths import derived_root
 
 log = logging.getLogger("csr.evaluate")
@@ -35,10 +35,26 @@ def feature_names(study: Study) -> list[str]:
     return [flow_col(w) for w in study["features"]["flow_windows_s"]] + ["basis_z", "large_rev"]
 
 
-def model_grid(study: Study) -> dict[str, tuple]:
-    """Model name -> (factory, feature columns)."""
+def sign_features(study: Study, market: str) -> list[str]:
+    """Features with a pre-registered sign for this market's returns.
+
+    H2 (basis) is registered for futures returns only, so spot gets no basis sign model.
+    """
     feats = feature_names(study)
-    grid = {f"sign:{c}": (lambda c=c: SignModel(expected_sign(c)), [c]) for c in feats}
+    return [c for c in feats if not (c == "basis_z" and market != "futures")]
+
+
+def model_grid(study: Study, market: str) -> dict[str, tuple]:
+    """Model name -> (factory, feature columns).
+
+    * ``sign:<f>``  pre-registered sign x feature (no fitting): the primary H1-H3 tests
+    * ``ols:<f>``   one-variable regression fit walk forward (sign learned from data)
+    * ``ridge:all`` ridge on every feature
+    """
+    feats = feature_names(study)
+    grid = {f"sign:{c}": (lambda c=c: SignModel(expected_sign(c)), [c])
+            for c in sign_features(study, market)}
+    grid |= {f"ols:{c}": (UnivariateOLS, [c]) for c in feats}
     grid["ridge:all"] = (lambda: RidgeModel(study["models"]["ridge_alpha"]), feats)
     return grid
 
@@ -63,7 +79,7 @@ def test_days_and_min_train(study: Study, segment: str) -> tuple[list[dt.date], 
     return study.days, len(study.dev_days)
 
 
-def predict_one(study: Study, df: pl.DataFrame, h: int, days: list[dt.date],
+def predict_one(study: Study, df: pl.DataFrame, market: str, h: int, days: list[dt.date],
                 min_train: int) -> pl.DataFrame:
     """OOS predictions of every model for one horizon; only test rows are returned."""
     feats = feature_names(study)
@@ -74,20 +90,31 @@ def predict_one(study: Study, df: pl.DataFrame, h: int, days: list[dt.date],
     tested = np.zeros(len(df), bool)
     for f in folds:
         tested[f.test_idx] = True
-    cols = {"ts": df["ts"].filter(pl.Series(tested)), "date": df["date"].filter(pl.Series(tested)),
-            "last": df["last"].filter(pl.Series(tested)), "y": y[tested]}
-    for name, (make, use) in model_grid(study).items():
+    keep = pl.Series(tested)
+    cols = {"ts": df["ts"].filter(keep), "date": df["date"].filter(keep),
+            "last": df["last"].filter(keep), "y": y[tested]}
+    skip = label_col(h, 1)
+    if skip in df.columns:
+        cols["y_skip1"] = df[skip].to_numpy().astype(float)[tested]
+    for c in feats:  # raw features kept for robustness cuts
+        cols[f"x:{c}"] = X_all[tested, feats.index(c)]
+    for name, (make, use) in model_grid(study, market).items():
         X = X_all[:, [feats.index(c) for c in use]]
         cols[name] = walk_forward_predict(make, X, y, folds)[tested]
     return pl.DataFrame(cols)
 
 
-def ic_rows(study: Study, preds: pl.DataFrame, meta: dict) -> tuple[list[dict], list[dict]]:
+def model_columns(preds: pl.DataFrame) -> list[str]:
+    return [c for c in preds.columns if c.split(":")[0] in ("sign", "ols", "ridge")]
+
+
+def ic_rows(study: Study, preds: pl.DataFrame, meta: dict,
+            label: str = "y") -> tuple[list[dict], list[dict]]:
     """Summary IC rows and daily IC rows for every model column in ``preds``."""
     m = study["metrics"]
-    y, day = preds["y"].to_numpy(), preds["date"].to_numpy()
+    y, day = preds[label].to_numpy(), preds["date"].to_numpy()
     summary, daily = [], []
-    for name in model_grid(study):
+    for name in model_columns(preds):
         p = preds[name].to_numpy()
         s = summarize_ic(p, y, day, reps=m["bootstrap_reps"], block=m["bootstrap_block_days"],
                          nw_lags=m["newey_west_lags"], seed=m["seed"])
@@ -107,7 +134,7 @@ def run(study: Study, segment: str, results: Path) -> tuple[pl.DataFrame, pl.Dat
         for mkt in study["data"]["markets"]:
             df = load_segment_table(study, segment, sym, mkt)
             for h in study.horizons:
-                preds = predict_one(study, df, h, days, min_train)
+                preds = predict_one(study, df, mkt, h, days, min_train)
                 out = pred_path(segment, sym, mkt, h)
                 out.parent.mkdir(parents=True, exist_ok=True)
                 preds.write_parquet(out, compression="zstd")

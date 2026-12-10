@@ -1,19 +1,24 @@
-"""One entry point for every step: ``python -m csr.pipeline {data,features,eval,report}``.
+"""One entry point for every step: ``python -m csr.pipeline <step> [--segment dev|holdout]``.
 
-    data      download aggTrades + 1m klines for the study window, verify checksums,
-              convert to Parquet, write reports/data_quality.md
-    features  1-second bars, labels and features -> <data root>/derived/features/
-    eval      development-day walk-forward IC tables -> results/
-    report    figures -> site/figures/
+    data        download + verify, convert to Parquet, data-quality report
+    features    1-second bars, labels and features -> <data root>/derived/features/
+    costs       half-spread estimates on development days -> results/half_spread.csv
+    eval        walk-forward predictions and IC tables -> results/<segment>_ic.csv
+    search      cost-aware strategy search + deflated Sharpe -> results/dev_search.csv
+    robustness  volatility terciles, groups, bid-ask bounce -> results/robustness_*.csv
+    report      figures -> site/figures/
 
-``features`` and ``eval`` touch development days only. ``--segment holdout`` is
-refused until the pre-registration is tagged and CSR_OPEN_HOLDOUT=1 is set.
+Everything defaults to development days. ``--segment holdout`` is refused until
+the pre-registration is tagged and CSR_OPEN_HOLDOUT=1 is set; with it, ``data``
+fetches the holdout days, ``eval`` trains on every earlier day and tests on the
+holdout, and ``search`` trades only the frozen best development variant.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import logging
 import sys
 from pathlib import Path
@@ -22,36 +27,19 @@ import numpy as np
 import polars as pl
 
 from csr import bars as bars_mod
+from csr import evaluate, robustness, search
 from csr.config import REPO_ROOT, Study, assert_holdout_unlocked
-from csr.cv import walk_forward_splits
+from csr.costs import bounce_half_spread, roll_half_spread
 from csr.data import feature_path, load_trades
-from csr.features import basis_features, expected_sign, flow_col, flow_imbalance
+from csr.features import basis_features, flow_imbalance
 from csr.features.reversal import day_quantile, decay, signed_large_counts
-from csr.labels import forward_returns, label_col, label_end
-from csr.metrics import summarize_ic
-from csr.models import RidgeModel, SignModel, walk_forward_predict
+from csr.labels import forward_returns, label_col
 from qdata import catalog, download, to_parquet
 
 log = logging.getLogger("csr.pipeline")
 RESULTS = REPO_ROOT / "results"
 
 
-# --------------------------------------------------------------------------- data
-def cmd_data(study: Study, args: argparse.Namespace) -> None:
-    w = study["window"]
-    for sym in study["data"]["symbols"]:
-        for mkt in study["data"]["markets"]:
-            for ds, interval in (("aggTrades", None), ("klines", study["data"]["kline_interval"])):
-                res = download.download(mkt, ds, sym, w["start"], w["end"], "daily", interval)
-                bad = [r for r in res if r.status in ("failed", "missing")]
-                for r in bad:
-                    log.warning("%s %s: %s", r.status, r.spec.filename, r.detail)
-    to_parquet.convert()
-    con = catalog.connect()
-    catalog.write_report(con, REPO_ROOT / "reports" / "data_quality.md")
-
-
-# ----------------------------------------------------------------------- features
 def segment_days(study: Study, segment: str) -> list[dt.date]:
     if segment == "dev":
         return study.dev_days
@@ -59,23 +47,53 @@ def segment_days(study: Study, segment: str) -> list[dt.date]:
     return study.holdout_days
 
 
+# --------------------------------------------------------------------------- data
+def cmd_data(study: Study, args: argparse.Namespace) -> None:
+    days = segment_days(study, args.segment)
+    start, end = days[0].isoformat(), days[-1].isoformat()
+    problems = []
+    for sym in study["data"]["symbols"]:
+        for mkt in study["data"]["markets"]:
+            for ds, interval in (("aggTrades", None), ("klines", study["data"]["kline_interval"])):
+                res = download.download(mkt, ds, sym, start, end, "daily", interval)
+                problems += [r for r in res if r.status in ("failed", "missing")]
+    for r in problems:
+        log.warning("%s %s: %s", r.status, r.spec.filename, r.detail)
+    to_parquet.convert()
+    if args.segment == "dev":
+        catalog.write_report(catalog.connect(), REPO_ROOT / "reports" / "data_quality.md",
+                             dates=days)
+    if problems:
+        raise SystemExit(f"{len(problems)} file(s) failed or missing; see warnings above")
+
+
+# ----------------------------------------------------------------------- features
 def build_market(study: Study, market: str, symbol: str, days: list[dt.date],
                  warmup: dt.date | None) -> pl.DataFrame:
-    """Bars, labels, flow and large-trade features for one market, built day by day."""
+    """Bars, labels, flow and large-trade features for one market, built day by day.
+
+    Each day's bars are seeded with the previous day's last trade (price and time), so
+    prices and staleness carry across midnight; the large-trade threshold of each day
+    is the quantile of the previous day's trade sizes.
+    """
     f = study["features"]
-    all_days = ([warmup] if warmup else []) + days
     bar_parts, x_parts = [], []
-    prev_thr = None
-    for d in all_days:
+    prev_thr = prev_ts = prev_px = None
+    for d in ([warmup] if warmup else []) + days:
         trades = load_trades(market, symbol, [d], study)
         start = dt.datetime.combine(d, dt.time(), dt.UTC)
-        b = bars_mod.one_second_bars(trades, start, start + dt.timedelta(days=1))
+        b = bars_mod.one_second_bars(trades, start, start + dt.timedelta(days=1),
+                                     last_trade_before=prev_ts, last_price_before=prev_px)
         x_parts.append(signed_large_counts(trades, prev_thr, b["ts"]))
-        prev_thr = day_quantile(trades, f["large_trade_quantile"])
+        if trades.height:
+            prev_thr = day_quantile(trades, f["large_trade_quantile"])
+            prev_ts, prev_px = trades["ts"][-1], float(trades["price"][-1])
         bar_parts.append(b)
         log.info("bars %s %s %s: %d trades", market, symbol, d, trades.height)
     bars = pl.concat(bar_parts)
     out = forward_returns(bars, study.horizons)
+    skip = forward_returns(bars, study.horizons, skip=1)
+    out = out.with_columns(skip.select([label_col(h, 1) for h in study.horizons]))
     out = out.with_columns(flow_imbalance(bars, f["flow_windows_s"]).drop("ts"))
     rev = decay(np.concatenate(x_parts), f["large_trade_decay_s"])
     return out.with_columns(pl.Series("large_rev", rev).fill_nan(None))
@@ -102,72 +120,88 @@ def cmd_features(study: Study, args: argparse.Namespace) -> None:
             log.info("wrote %s (%d rows)", out, df.height)
 
 
-# --------------------------------------------------------------------------- eval
-def feature_names(study: Study) -> list[str]:
-    return [flow_col(w) for w in study["features"]["flow_windows_s"]] + ["basis_z", "large_rev"]
-
-
-def cmd_eval(study: Study, args: argparse.Namespace) -> None:
-    if args.segment != "dev":
-        assert_holdout_unlocked()
-    m, cv = study["metrics"], study["cv"]
-    feats = feature_names(study)
+# -------------------------------------------------------------------------- costs
+def cmd_costs(study: Study, args: argparse.Namespace) -> None:
     rows = []
     for sym in study["data"]["symbols"]:
         for mkt in study["data"]["markets"]:
-            df = pl.read_parquet(feature_path(args.segment, sym, mkt))
-            ts = df["ts"].dt.epoch("ns").to_numpy()
-            day = df["date"].to_numpy()
-            X_all = df.select(feats).to_numpy().astype(float)
-            for h in study.horizons:
-                y = df[label_col(h)].to_numpy().astype(float)
-                folds = walk_forward_splits(ts, label_end(ts, h), study.dev_days,
-                                            cv["min_train_days"], cv["embargo_s"])
-                tested = np.zeros(len(df), bool)
-                for fo in folds:
-                    tested[fo.test_idx] = True
-                models = {f"sign:{c}": (lambda c=c: SignModel(expected_sign(c)), [c]) for c in feats}
-                models["ridge:all"] = (lambda: RidgeModel(study["models"]["ridge_alpha"]), feats)
-                for name, (make, cols) in models.items():
-                    X = X_all[:, [feats.index(c) for c in cols]]
-                    pred = walk_forward_predict(make, X, y, folds)
-                    s = summarize_ic(pred[tested], y[tested], day[tested],
-                                     reps=m["bootstrap_reps"], block=m["bootstrap_block_days"],
-                                     nw_lags=m["newey_west_lags"], seed=m["seed"])
-                    rows.append({"segment": args.segment, "symbol": sym, "market": mkt,
-                                 "horizon_s": h, "model": name, **s})
-                    log.info("%s %s %4ss %-14s IC=%+.4f [%+.4f, %+.4f]", sym, mkt, h, name,
-                             s["mean_ic"], s["ic_lo"], s["ic_hi"])
+            for d in study.dev_days:
+                t = load_trades(mkt, sym, [d], study)
+                b = bounce_half_spread(t)
+                rows.append({"symbol": sym, "market": mkt, "date": d,
+                             "bounce_half_spread_bps": b["half_spread"] * 1e4,
+                             "n_pairs": b["n_pairs"],
+                             "roll_half_spread_bps": roll_half_spread(t["price"].to_numpy()) * 1e4})
+    daily = pl.DataFrame(rows)
+    summary = daily.group_by("symbol", "market").agg(
+        pl.col("bounce_half_spread_bps").median().alias("half_spread_bps_median"),
+        pl.col("bounce_half_spread_bps").quantile(0.9).alias("half_spread_bps_p90"),
+        pl.col("roll_half_spread_bps").median().alias("roll_bps_median"),
+        pl.col("n_pairs").sum(),
+    ).sort("symbol", "market")
     args.results.mkdir(parents=True, exist_ok=True)
-    out = args.results / f"{args.segment}_ic.csv"
-    pl.DataFrame(rows).write_csv(out)
-    log.info("wrote %s", out)
+    daily.write_csv(args.results / "half_spread_daily.csv")
+    summary.write_csv(args.results / "half_spread.csv")
+    log.info("half spreads (bps):\n%s", summary)
+    for r in summary.iter_rows(named=True):
+        log.info("configs/study.toml  %s_%s = %.4f", r["market"], r["symbol"],
+                 r["half_spread_bps_median"])
 
 
-# ------------------------------------------------------------------------- report
+# --------------------------------------------------------------------- eval etc.
+def cmd_eval(study: Study, args: argparse.Namespace) -> None:
+    evaluate.run(study, args.segment, args.results)
+
+
+def cmd_search(study: Study, args: argparse.Namespace) -> None:
+    if args.segment == "dev":
+        search.run(study, "dev", args.results)
+    else:
+        log.info("holdout strategy: %s", search.run_frozen(study, args.results))
+
+
+def cmd_robustness(study: Study, args: argparse.Namespace) -> None:
+    robustness.run(study, args.results)
+
+
 def cmd_report(study: Study, args: argparse.Namespace) -> None:
     from csr import figures
 
-    out_dir = REPO_ROOT / "site" / "figures"
-    ic = args.results / "dev_ic.csv"
-    if ic.exists():
-        figures.ic_by_horizon(pl.read_csv(ic), out_dir / "ic_by_horizon.png")
-        log.info("wrote %s", out_dir / "ic_by_horizon.png")
-    else:
-        log.warning("no %s yet; run `make eval`", ic)
+    out = REPO_ROOT / "site" / "figures"
+    res = args.results
+    if (res / "dev_ic.csv").exists():
+        figures.ic_by_horizon(pl.read_csv(res / "dev_ic.csv"), out / "ic_by_horizon.png")
+    seg = "holdout" if (res / "holdout_daily_ic.csv").exists() else "dev"
+    if (res / f"{seg}_daily_ic.csv").exists():
+        figures.daily_ic_panels(pl.read_csv(res / f"{seg}_daily_ic.csv", try_parse_dates=True),
+                                pl.read_csv(res / f"{seg}_ic.csv"), study,
+                                out / f"{seg}_ic_by_day.png")
+    if (res / "dev_dsr.json").exists():
+        dsr = json.loads((res / "dev_dsr.json").read_text())
+        daily = pl.read_csv(res / "dev_search_daily.csv", try_parse_dates=True).filter(
+            pl.col("variant") == dsr["best_variant"])
+        figures.gross_vs_net(daily["date"].to_list(), daily["gross"].to_numpy(),
+                             daily["net"].to_numpy(), out / "gross_vs_net.png",
+                             title=dsr["best_variant"])
+        figures.sharpe_deflation(dsr["sr"], dsr["sr0"], dsr["dsr"], dsr["n_variants"],
+                                 out / "sharpe_deflation.png")
+    log.info("figures in %s", out)
+
+
+STEPS = {"data": cmd_data, "features": cmd_features, "costs": cmd_costs, "eval": cmd_eval,
+         "search": cmd_search, "robustness": cmd_robustness, "report": cmd_report}
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("step", choices=["data", "features", "eval", "report"])
+    p.add_argument("step", choices=list(STEPS))
     p.add_argument("--config", type=Path, help="study TOML (default configs/study.toml)")
     p.add_argument("--segment", choices=["dev", "holdout"], default="dev")
     p.add_argument("--results", type=Path, default=RESULTS, help="results folder (default results/)")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     study = Study.load(args.config)
-    {"data": cmd_data, "features": cmd_features, "eval": cmd_eval, "report": cmd_report}[args.step](
-        study, args)
+    STEPS[args.step](study, args)
     return 0
 
 

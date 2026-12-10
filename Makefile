@@ -5,9 +5,10 @@ PY := uv run python
 QDATA_ROOT ?= $(HOME)/quant-data
 export QDATA_ROOT
 
-.PHONY: all setup data features eval report test lint clean-derived holdout
+.PHONY: all setup data features costs eval search robustness report test lint native bench \
+        clean-derived holdout
 
-all: data features eval report
+all: data features eval search robustness report
 
 setup:            ## install Python 3.12 environment and dependencies
 	uv sync
@@ -18,8 +19,17 @@ data:             ## download + verify checksums, convert to Parquet, data-quali
 features:         ## 1-second bars, labels and features for development days
 	$(PY) -m csr.pipeline features
 
-eval:             ## walk-forward IC tables on development days -> results/
+costs:            ## half-spread estimates on development days -> results/half_spread.csv
+	$(PY) -m csr.pipeline costs
+
+eval:             ## walk-forward predictions + IC tables on development days -> results/
 	$(PY) -m csr.pipeline eval
+
+search:           ## cost-aware strategy search, variant log, deflated Sharpe -> results/
+	$(PY) -m csr.pipeline search
+
+robustness:       ## volatility terciles, BTC/ETH, spot/futures, bid-ask bounce -> results/
+	$(PY) -m csr.pipeline robustness
 
 report:           ## figures -> site/figures/
 	$(PY) -m csr.pipeline report
@@ -34,6 +44,11 @@ clean-derived:    ## delete derived features (raw downloads and Parquet are kept
 	rm -rf "$(QDATA_ROOT)/derived"
 
 # Session 13 only, once: requires git tag prereg-v1. Never tune on what this prints.
+# Trains on every earlier day, tests on the 20 holdout days, trades only the frozen
+# best development variant (results/dev_dsr.json).
 holdout:
+	CSR_OPEN_HOLDOUT=1 $(PY) -m csr.pipeline data --segment holdout
 	CSR_OPEN_HOLDOUT=1 $(PY) -m csr.pipeline features --segment holdout
 	CSR_OPEN_HOLDOUT=1 $(PY) -m csr.pipeline eval --segment holdout
+	CSR_OPEN_HOLDOUT=1 $(PY) -m csr.pipeline search --segment holdout
+	$(PY) -m csr.pipeline report

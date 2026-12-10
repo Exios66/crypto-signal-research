@@ -91,3 +91,16 @@ def test_unverified_zip_is_ignored(tmp_path):
     _write_zip(z, "x.csv", SPOT_ROWS)
     z.with_name(z.name + ".CHECKSUM").unlink()
     assert convert(raw=raw, out_root=tmp_path / "pq") == 0
+
+
+def test_stray_next_day_row_does_not_block_next_day(tmp_path):
+    raw, out = tmp_path / "raw", tmp_path / "pq"
+    next_day_us = (MOMENT_MS + 86_400_000) * 1000
+    day1 = SPOT_ROWS + f"102,2256.0,0.01,13,13,{next_day_us},False,True\n".encode()
+    day2 = f"200,2260.0,0.5,20,20,{next_day_us + 5_000_000},True,True\n".encode()
+    base = raw / "spot/daily/aggTrades/ETHUSDT"
+    _write_zip(base / "ETHUSDT-aggTrades-2026-11-01.zip", "a.csv", day1)
+    _write_zip(base / "ETHUSDT-aggTrades-2026-11-02.zip", "b.csv", day2)
+    assert convert(raw=raw, out_root=out) == 2
+    d2 = pl.read_parquet(out / "aggTrades/market=spot/symbol=ETHUSDT/date=2026-11-02/part-0.parquet")
+    assert d2["agg_trade_id"].to_list() == [200]

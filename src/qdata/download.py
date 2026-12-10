@@ -66,21 +66,52 @@ def verify(zip_path: Path, checksum_text: str, name: str | None = None) -> None:
         raise ChecksumMismatch(f"{zip_path.name}: expected {expected}, got {actual}")
 
 
-def _get(session: requests.Session, url: str, stream: bool = False, retries: int = 4):
+class FetchError(RuntimeError):
+    pass
+
+
+_sleep = time.sleep  # replaced in tests
+
+
+def _fetch(session: requests.Session, url: str, dest: Path | None = None,
+           retries: int = 4) -> str | None:
+    """GET ``url``; return its text, or stream it to ``dest`` and return "".
+
+    Returns None on 404 (not published). Other 4xx fail at once; 5xx, connection
+    errors and transfers cut off mid-body are retried with exponential backoff. The
+    response is always closed and a partial ``dest`` is always removed on failure.
+    """
     delay = 2.0
     for attempt in range(retries + 1):
+        r = None
         try:
-            r = session.get(url, stream=stream, timeout=60)
+            r = session.get(url, stream=dest is not None, timeout=60)
             if r.status_code == 404:
                 return None
+            if 400 <= r.status_code < 500:
+                raise FetchError(f"GET {url}: HTTP {r.status_code}")
             r.raise_for_status()
-            return r
+            if dest is None:
+                return r.text
+            with dest.open("wb") as f:
+                for chunk in r.iter_content(CHUNK):
+                    f.write(chunk)
+            return ""
         except requests.RequestException as e:
+            if dest is not None:
+                dest.unlink(missing_ok=True)
             if attempt == retries:
-                raise
+                raise FetchError(f"GET {url} failed after {retries + 1} attempts: {e}") from e
             log.warning("GET %s failed (%s); retrying in %.0fs", url, e, delay)
-            time.sleep(delay)
+            _sleep(delay)
             delay *= 2
+        except BaseException:
+            if dest is not None:
+                dest.unlink(missing_ok=True)
+            raise
+        finally:
+            if r is not None:
+                r.close()
     raise AssertionError("unreachable")
 
 
@@ -91,26 +122,17 @@ def fetch_one(spec: FileSpec, session: requests.Session, root: Path | None = Non
         return Result(spec, "skipped")
 
     dest.parent.mkdir(parents=True, exist_ok=True)
-    r = _get(session, spec.checksum_url)
-    if r is None:
-        return Result(spec, "missing", "no .CHECKSUM published (404)")
-    checksum_text = r.text
-
-    r = _get(session, spec.url, stream=True)
-    if r is None:
-        return Result(spec, "missing", "zip not published (404)")
     tmp = dest.with_name(dest.name + ".part")
-    with tmp.open("wb") as f:
-        for chunk in r.iter_content(CHUNK):
-            f.write(chunk)
     try:
+        checksum_text = _fetch(session, spec.checksum_url)
+        if checksum_text is None:
+            return Result(spec, "missing", "no .CHECKSUM published (404)")
+        if _fetch(session, spec.url, dest=tmp) is None:
+            return Result(spec, "missing", "zip not published (404)")
         verify(tmp, checksum_text, name=dest.name)
-    except ChecksumMismatch as e:
+    except (FetchError, ChecksumMismatch, ValueError) as e:
         tmp.unlink(missing_ok=True)
         return Result(spec, "failed", str(e))
-    except Exception:
-        tmp.unlink(missing_ok=True)
-        raise
     checksum_path.write_text(checksum_text)
     tmp.replace(dest)
     return Result(spec, "downloaded")
@@ -131,7 +153,10 @@ def download(
     with requests.Session() as s:
         s.headers["User-Agent"] = USER_AGENT
         for spec in specs:
-            res = fetch_one(spec, s, root)
+            try:
+                res = fetch_one(spec, s, root)
+            except Exception as e:  # one bad file must not stop the rest
+                res = Result(spec, "failed", f"{type(e).__name__}: {e}")
             log.info("%-10s %s %s", res.status, spec.filename, res.detail)
             results.append(res)
     return results

@@ -42,19 +42,22 @@ class BacktestResult:
 
 
 def hold_signal(pred: np.ndarray, horizon: int, threshold: float) -> np.ndarray:
-    """Target position in {-1, 0, +1}: enter on |pred| > threshold when flat, hold h bars."""
+    """Target position in {-1, 0, +1}: enter on |pred| > threshold when flat, hold h bars.
+
+    Loops over candidate entries only (rows past the threshold), not every bar.
+    """
     pred = np.asarray(pred, float)
     n = pred.size
     target = np.zeros(n, dtype=np.int8)
-    t = 0
-    while t < n:
-        p = pred[t]
-        if np.isfinite(p) and abs(p) > threshold and p != 0:
-            end = min(t + horizon, n)
-            target[t:end] = 1 if p > 0 else -1
-            t = end
-        else:
-            t += 1
+    with np.errstate(invalid="ignore"):
+        cand = np.flatnonzero(np.isfinite(pred) & (np.abs(pred) > threshold) & (pred != 0))
+    free = 0
+    for t in cand:
+        if t < free:
+            continue
+        end = min(t + horizon, n)
+        target[t:end] = 1 if pred[t] > 0 else -1
+        free = end
     return target
 
 
