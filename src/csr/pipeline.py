@@ -175,7 +175,8 @@ def cmd_report(study: Study, args: argparse.Namespace) -> None:
     if (res / f"{seg}_daily_ic.csv").exists():
         figures.daily_ic_panels(pl.read_csv(res / f"{seg}_daily_ic.csv", try_parse_dates=True),
                                 pl.read_csv(res / f"{seg}_ic.csv"), study,
-                                out / f"{seg}_ic_by_day.png")
+                                out / f"{seg}_ic_by_day.png",
+                                horizon=60 if 60 in study.horizons else study.horizons[-1])
     if (res / "dev_dsr.json").exists():
         dsr = json.loads((res / "dev_dsr.json").read_text())
         daily = pl.read_csv(res / "dev_search_daily.csv", try_parse_dates=True).filter(

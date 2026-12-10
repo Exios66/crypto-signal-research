@@ -87,10 +87,16 @@ def write(results: Path, segment: str = "dev") -> Path:
         parts += ["## Deflated Sharpe of the best variant", "",
                   f"Best: `{d['best_variant']}`. Daily Sharpe {d['sr']:.3f} over {d['t_obs']} days; "
                   f"expected maximum of {d['n_variants']} null variants SR0 = {d['sr0']:.3f}; "
-                  f"skew {d['skew']:.2f}, kurtosis {d['kurt']:.2f}; **DSR = {d['dsr']:.3f}**.", ""]
+                  f"skew {d['skew']:.2f}, kurtosis {d['kurt']:.2f}; **DSR = {d['dsr']:.3f}**.", "",
+                  f"SR0 scales with the spread of Sharpe ratios across the variants tried "
+                  f"(variance {d['var_sharpes']:.2f} here): variants that trade often and lose "
+                  "their edge to costs have large negative Sharpes, which widens that spread. "
+                  "The best variant's Sharpe is negative, so the conclusion does not hinge on SR0.",
+                  ""]
     bounce = results / "robustness_bounce.csv"
     if bounce.exists() and segment == "dev":
-        b = pl.read_csv(bounce).select(
+        b = pl.read_csv(bounce).filter(pl.col("horizon_s") <= 5).sort(
+            "symbol", "market", "horizon_s", "model").select(
             "model", "symbol", "market", "horizon_s",
             pl.col("mean_ic").round(4).alias("IC"),
             pl.col("mean_ic_skip1").round(4).alias("IC skip-one-bar"),
@@ -98,7 +104,9 @@ def write(results: Path, segment: str = "dev") -> Path:
             pl.col("ic_skip1_hi").round(4).alias("skip hi"))
         parts += ["## Bid-ask bounce check", "",
                   "Sign-model IC on the standard label and on the label that starts one bar "
-                  "later (after the trade that set the feature).", "", _table(b), ""]
+                  "later (after the trade that set the feature). Horizons up to 5 s, where the "
+                  "bounce matters; every horizon is in `results/robustness_bounce.csv`.", "",
+                  _table(b), ""]
     terc = results / "robustness_vol_tercile.csv"
     if terc.exists() and segment == "dev":
         tv = pl.read_csv(terc)
