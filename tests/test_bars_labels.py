@@ -53,13 +53,14 @@ def test_label_end():
 
 
 def test_stale_bars_null_labels_across_an_outage():
-    # trades at 0 s and 1 s, then nothing until 200 s: bars 62..199 are stale
+    # trades at 0 s and 1 s, then nothing until 200 s. Bar 61 ends at 62 s, more than
+    # 60 s after the last trade (in second 1), so bars 61..199 are stale.
     tr = _trades([(0, 100.0, 1.0, 1), (1, 101.0, 1.0, 1), (200, 150.0, 1.0, 1), (201, 151.0, 1.0, 1)])
     b = one_second_bars(tr, T0, T0 + dt.timedelta(seconds=210))
-    assert not b["stale"][61] and b["stale"][62] and b["stale"][199] and not b["stale"][200]
+    assert not b["stale"][60] and b["stale"][61] and b["stale"][199] and not b["stale"][200]
     lab = forward_returns(b, [1, 300])
     assert lab["ret_1s"][0] is not None             # 0 -> 1, no stale bar
-    assert lab["ret_1s"][61] is None                # ends on the first stale bar
+    assert lab["ret_1s"][60] is None                # ends on the first stale bar
     assert lab["ret_1s"][150] is None               # starts on a stale bar
     assert lab["ret_1s"][200] is not None           # after the outage
     assert lab["ret_1s"][199] is None               # starts on the last stale bar

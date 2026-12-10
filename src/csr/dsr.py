@@ -34,7 +34,13 @@ def expected_max_sharpe(var_sharpes: float, n_trials: int) -> float:
 
 def probabilistic_sharpe(sr: float, sr0: float, t_obs: int, skewness: float,
                          kurt: float) -> float:
-    """PSR: P(true SR > sr0) given the estimate's non-normality. ``kurt`` is raw kurtosis."""
+    """PSR: P(true SR > sr0) given the estimate's non-normality. ``kurt`` is raw kurtosis.
+
+    NaN when undefined: fewer than 2 observations, any NaN input, or a non-positive
+    variance term.
+    """
+    if t_obs < 2 or not all(math.isfinite(x) for x in (sr, sr0, skewness, kurt)):
+        return float("nan")
     den = 1 - skewness * sr + (kurt - 1) / 4 * sr**2
     if den <= 0:
         return float("nan")
@@ -52,10 +58,13 @@ def deflated_sharpe_from_returns(returns: np.ndarray, n_trials: int,
     """DSR for a per-period return series (e.g. daily strategy returns)."""
     r = np.asarray(returns, float)
     r = r[np.isfinite(r)]
+    sr0 = expected_max_sharpe(var_sharpes, n_trials) if np.isfinite(var_sharpes) else float("nan")
+    if r.size < 3:
+        return {"sr": float("nan"), "sr0": sr0, "t_obs": r.size, "skew": float("nan"),
+                "kurt": float("nan"), "dsr": float("nan")}
     sd = r.std(ddof=1)
     sr = r.mean() / sd if sd > 0 else float("nan")
     g3 = float(skew(r, bias=False))
     g4 = float(kurtosis(r, fisher=False, bias=False))
-    sr0 = expected_max_sharpe(var_sharpes, n_trials)
     return {"sr": sr, "sr0": sr0, "t_obs": r.size, "skew": g3, "kurt": g4,
             "dsr": probabilistic_sharpe(sr, sr0, r.size, g3, g4)}

@@ -130,3 +130,22 @@ def test_one_failure_does_not_stop_the_rest(tmp_path, monkeypatch):
     res = download.download("spot", "aggTrades", "BTCUSDT", "2026-11-01", "2026-11-03", root=tmp_path)
     assert [r.status for r in res] == ["failed", "downloaded", "downloaded"]
     assert calls == ["2026-11-01", "2026-11-02", "2026-11-03"]
+
+
+def test_damaged_existing_zip_is_refetched(tmp_path):
+    s = FakeSession({SPEC.url: [FakeResponse(200, BODY)],
+                     SPEC.checksum_url: [FakeResponse(200, CHECKSUM)]})
+    assert download.fetch_one(SPEC, s, tmp_path).status == "downloaded"
+    dest = SPEC.local_path(tmp_path)
+    dest.write_bytes(b"bit rot")
+    assert download.fetch_one(SPEC, s, tmp_path).status == "downloaded"
+    assert dest.read_bytes() == BODY
+
+
+def test_sidecar_without_zip_is_not_trusted(tmp_path):
+    dest = SPEC.local_path(tmp_path)
+    dest.parent.mkdir(parents=True)
+    dest.with_name(dest.name + ".CHECKSUM").write_bytes(CHECKSUM)
+    s = FakeSession({SPEC.url: [FakeResponse(200, BODY)],
+                     SPEC.checksum_url: [FakeResponse(200, CHECKSUM)]})
+    assert download.fetch_one(SPEC, s, tmp_path).status == "downloaded"

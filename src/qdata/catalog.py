@@ -30,18 +30,28 @@ GAP_SECONDS = 60
 JUMP_PCT = 0.05
 
 
+def sql_string(s: str) -> str:
+    """Single-quoted SQL literal (paths may contain apostrophes)."""
+    return "'" + s.replace("'", "''") + "'"
+
+
+def sql_ident(s: str) -> str:
+    """Double-quoted SQL identifier."""
+    return '"' + s.replace('"', '""') + '"'
+
+
 def connect(root: Path | None = None, database: str = ":memory:") -> duckdb.DuckDBPyConnection:
     """Open DuckDB and create one view per dataset folder under the Parquet root."""
     root = root or parquet_root()
     con = duckdb.connect(database)
     if root.exists():
         for ds_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-            glob = (ds_dir / "**" / "*.parquet").as_posix()
             if not any(ds_dir.rglob("*.parquet")):
                 continue
+            glob = sql_string((ds_dir / "**" / "*.parquet").as_posix())
             con.execute(
-                f'CREATE OR REPLACE VIEW "{ds_dir.name}" AS '
-                f"SELECT * FROM read_parquet('{glob}', hive_partitioning = true, "
+                f"CREATE OR REPLACE VIEW {sql_ident(ds_dir.name)} AS "
+                f"SELECT * FROM read_parquet({glob}, hive_partitioning = true, "
                 f"hive_types = {{'date': DATE}})"
             )
     return con

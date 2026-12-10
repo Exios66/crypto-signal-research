@@ -72,9 +72,13 @@ after trading costs?
 * **Primary metric:** mean daily Spearman IC on the 20 holdout days, with a
   block-bootstrap 95% interval that resamples days (10,000 replications, block of 1 day,
   seed 20261206).
-* **Success:** the interval excludes zero **with the expected sign**. A hypothesis
-  succeeds at a horizon only on this rule; an interval excluding zero with the
-  wrong sign is reported as a failure of the hypothesis.
+* **Which IC:** the IC of the pre-registered sign model, i.e. Spearman correlation
+  between `expected sign x feature` and the forward return (models `sign:<f>`). For
+  every hypothesis the expected direction is therefore a **positive** reported IC;
+  for H2 and H3 this is a negative correlation of the raw feature with returns.
+* **Success:** the interval of that IC lies entirely above zero. A hypothesis
+  succeeds at a horizon only on this rule; an interval entirely below zero (the
+  opposite sign) is reported as a failure of the hypothesis, not as a discovery.
 * **Economic success** (secondary): positive net P&L on the holdout after the
   cost model below, and a deflated Sharpe ratio above 0.95.
 

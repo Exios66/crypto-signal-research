@@ -46,6 +46,8 @@ def hold_signal(pred: np.ndarray, horizon: int, threshold: float) -> np.ndarray:
 
     Loops over candidate entries only (rows past the threshold), not every bar.
     """
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1 bar, got {horizon}")
     pred = np.asarray(pred, float)
     n = pred.size
     target = np.zeros(n, dtype=np.int8)

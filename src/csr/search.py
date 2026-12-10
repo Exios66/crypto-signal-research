@@ -161,7 +161,7 @@ def run_frozen(study: Study, results: Path) -> dict:
     """Holdout: trade only the frozen best development variant, once."""
     from csr.config import assert_holdout_unlocked
 
-    assert_holdout_unlocked()
+    assert_holdout_unlocked(study.raw["window"])
     frozen = json.loads((results / "dev_dsr.json").read_text())["best"]
     v = Variant(frozen["model"], frozen["horizon_s"], frozen["quantile"], frozen["market"],
                 frozen["symbol"])

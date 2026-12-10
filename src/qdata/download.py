@@ -2,9 +2,10 @@
 
     python -m qdata.download <market> <dataset> <symbol> <start> <end> [--interval 1m] [--freq daily]
 
-Files already present are skipped. A file is only renamed into place after its
-SHA-256 matches the published checksum (the same check as ``shasum -a 256 -c``
-on macOS), so a file that exists has been verified.
+A file is only renamed into place after its SHA-256 matches the published checksum
+(the same check as ``shasum -a 256 -c`` on macOS), and its ``.CHECKSUM`` sidecar is
+written after that. Files already present are re-hashed against their sidecar and
+skipped if they still match.
 """
 
 from __future__ import annotations
@@ -116,10 +117,23 @@ def _fetch(session: requests.Session, url: str, dest: Path | None = None,
 
 
 def fetch_one(spec: FileSpec, session: requests.Session, root: Path | None = None) -> Result:
+    """Download, verify and publish one zip.
+
+    The ``.CHECKSUM`` sidecar doubles as the "verified" marker, so it is written only
+    after the verified zip is in place. A zip already present is re-hashed against its
+    sidecar before it is skipped; a mismatch (damaged or replaced file) or a sidecar
+    without its zip is discarded and the file fetched again.
+    """
     dest = spec.local_path(root)
     checksum_path = dest.with_name(dest.name + ".CHECKSUM")
-    if dest.exists() and checksum_path.exists():
-        return Result(spec, "skipped")
+    if checksum_path.exists():
+        try:
+            if dest.exists():
+                verify(dest, checksum_path.read_text(), name=dest.name)
+                return Result(spec, "skipped")
+        except (ChecksumMismatch, ValueError) as e:
+            log.warning("re-fetching %s: %s", dest.name, e)
+        checksum_path.unlink()
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
@@ -133,8 +147,8 @@ def fetch_one(spec: FileSpec, session: requests.Session, root: Path | None = Non
     except (FetchError, ChecksumMismatch, ValueError) as e:
         tmp.unlink(missing_ok=True)
         return Result(spec, "failed", str(e))
-    checksum_path.write_text(checksum_text)
     tmp.replace(dest)
+    checksum_path.write_text(checksum_text)  # last: marks the zip as verified
     return Result(spec, "downloaded")
 
 

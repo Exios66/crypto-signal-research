@@ -21,7 +21,7 @@ TRADE_COLS = ["agg_trade_id", "ts", "price", "quantity", "side"]
 def _guard(days: list[dt.date], study: Study) -> None:
     """Holdout days (by the repository's canonical window, not the loaded config) are locked."""
     if any(is_holdout_day(d) for d in days):
-        assert_holdout_unlocked()
+        assert_holdout_unlocked(study.raw["window"])
 
 
 def load_trades(market: str, symbol: str, days: list[dt.date], study: Study,

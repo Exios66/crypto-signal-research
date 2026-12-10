@@ -67,7 +67,7 @@ def pred_path(segment: str, symbol: str, market: str, h: int, root: Path | None 
 def load_segment_table(study: Study, segment: str, symbol: str, market: str) -> pl.DataFrame:
     if segment == "dev":
         return pl.read_parquet(feature_path("dev", symbol, market))
-    assert_holdout_unlocked()
+    assert_holdout_unlocked(study.raw["window"])
     return pl.concat([pl.read_parquet(feature_path("dev", symbol, market)),
                       pl.read_parquet(feature_path("holdout", symbol, market))], how="vertical")
 
@@ -75,7 +75,7 @@ def load_segment_table(study: Study, segment: str, symbol: str, market: str) -> 
 def test_days_and_min_train(study: Study, segment: str) -> tuple[list[dt.date], int]:
     if segment == "dev":
         return study.dev_days, study["cv"]["min_train_days"]
-    assert_holdout_unlocked()
+    assert_holdout_unlocked(study.raw["window"])
     return study.days, len(study.dev_days)
 
 

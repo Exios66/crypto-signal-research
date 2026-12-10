@@ -104,3 +104,11 @@ def test_stray_next_day_row_does_not_block_next_day(tmp_path):
     assert convert(raw=raw, out_root=out) == 2
     d2 = pl.read_parquet(out / "aggTrades/market=spot/symbol=ETHUSDT/date=2026-11-02/part-0.parquet")
     assert d2["agg_trade_id"].to_list() == [200]
+
+
+def test_convert_date_filter(tmp_path):
+    raw, out = tmp_path / "raw", tmp_path / "pq"
+    z = raw / "spot/daily/aggTrades/ETHUSDT/ETHUSDT-aggTrades-2026-11-01.zip"
+    _write_zip(z, "a.csv", SPOT_ROWS)
+    assert convert(raw=raw, out_root=out, dates=[dt.date(2026, 11, 2)]) == 0
+    assert convert(raw=raw, out_root=out, dates=[dt.date(2026, 11, 1)]) == 1

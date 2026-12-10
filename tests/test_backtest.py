@@ -66,3 +66,8 @@ def test_daily_returns_sum_to_total():
     res = run_backtest(price, np.array([1, 1, -1, 0]), 0.0)
     r = daily_returns(res, np.array([0, 0, 1, 1]))
     assert math.isclose(r.sum(), res.equity[-1])
+
+
+def test_zero_horizon_rejected():
+    with pytest.raises(ValueError):
+        hold_signal(np.array([5.0]), horizon=0, threshold=1.0)

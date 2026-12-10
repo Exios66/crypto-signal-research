@@ -43,7 +43,7 @@ RESULTS = REPO_ROOT / "results"
 def segment_days(study: Study, segment: str) -> list[dt.date]:
     if segment == "dev":
         return study.dev_days
-    assert_holdout_unlocked()
+    assert_holdout_unlocked(study.raw["window"])
     return study.holdout_days
 
 
@@ -59,7 +59,7 @@ def cmd_data(study: Study, args: argparse.Namespace) -> None:
                 problems += [r for r in res if r.status in ("failed", "missing")]
     for r in problems:
         log.warning("%s %s: %s", r.status, r.spec.filename, r.detail)
-    to_parquet.convert()
+    to_parquet.convert(dates=days)  # holdout zips already on disk stay unconverted
     if args.segment == "dev":
         catalog.write_report(catalog.connect(), REPO_ROOT / "reports" / "data_quality.md",
                              dates=days)
@@ -167,7 +167,7 @@ def cmd_robustness(study: Study, args: argparse.Namespace) -> None:
 def cmd_report(study: Study, args: argparse.Namespace) -> None:
     from csr import figures
 
-    out = REPO_ROOT / "site" / "figures"
+    out = getattr(args, "figures", None) or REPO_ROOT / "site" / "figures"
     res = args.results
     if (res / "dev_ic.csv").exists():
         figures.ic_by_horizon(pl.read_csv(res / "dev_ic.csv"), out / "ic_by_horizon.png")
@@ -198,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", type=Path, help="study TOML (default configs/study.toml)")
     p.add_argument("--segment", choices=["dev", "holdout"], default="dev")
     p.add_argument("--results", type=Path, default=RESULTS, help="results folder (default results/)")
+    p.add_argument("--figures", type=Path, help="figures folder (default site/figures/)")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     study = Study.load(args.config)

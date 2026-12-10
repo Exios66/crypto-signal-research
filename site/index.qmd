@@ -18,7 +18,8 @@ after trading costs?
 
 ## Pre-registered plan
 
-Frozen at tag [`prereg-v1`](../PREREGISTRATION.md) before the holdout was read.
+To be frozen at tag `prereg-v1` before the holdout is read; until then
+[`PREREGISTRATION.md`](../PREREGISTRATION.md) is a draft.
 Primary metric: mean daily Spearman IC on 20 holdout days with a block-bootstrap
 95% interval; success if it excludes zero with the expected sign.
 

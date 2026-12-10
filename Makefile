@@ -8,7 +8,14 @@ export QDATA_ROOT
 .PHONY: all setup data features costs eval search robustness report test lint native bench \
         clean-derived holdout
 
-all: data features eval search robustness report
+# Steps depend on each other's outputs, so `all` runs them in order even under make -j.
+all:
+	$(MAKE) data
+	$(MAKE) features
+	$(MAKE) eval
+	$(MAKE) search
+	$(MAKE) robustness
+	$(MAKE) report
 
 setup:            ## install Python 3.12 environment and dependencies
 	uv sync

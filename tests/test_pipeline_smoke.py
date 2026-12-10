@@ -86,13 +86,17 @@ def test_dev_pipeline(study, tmp_path):
     assert (s["n_days"] == 2).all()   # first test day has no threshold history
     assert (s["mean_net"] <= s["mean_gross"] + 1e-15).all()
     dsr = json.loads((res / "dev_dsr.json").read_text())
-    assert dsr["n_variants"] == 8 and 0 <= dsr["dsr"] <= 1
+    assert dsr["n_variants"] == 8
+    assert dsr["dsr"] is None or np.isnan(dsr["dsr"])  # 2 trading days: too few for a DSR
 
     cmd_robustness(study, Namespace(results=res))
     for f in ("robustness_vol_tercile.csv", "robustness_groups.csv", "robustness_bounce.csv"):
         assert pl.read_csv(res / f).height > 0
 
-    cmd_report(study, Namespace(results=res))
+    figs = tmp_path / "figures"
+    cmd_report(study, Namespace(results=res, figures=figs))
+    assert {p.name for p in figs.iterdir()} == {"ic_by_horizon.png", "dev_ic_by_day.png",
+                                                "gross_vs_net.png", "sharpe_deflation.png"}
 
 
 def test_holdout_path_trains_on_dev_and_tests_on_holdout(study, tmp_path, monkeypatch):
@@ -103,9 +107,16 @@ def test_holdout_path_trains_on_dev_and_tests_on_holdout(study, tmp_path, monkey
     with pytest.raises(config.HoldoutLocked):
         cmd_features(study, Namespace(segment="holdout"))
 
+    # Pretend this toy study's window is the frozen, canonical one.
     monkeypatch.setenv(config.HOLDOUT_ENV, "1")
     monkeypatch.setattr(config, "prereg_tag_exists", lambda repo=None: True)
-    monkeypatch.setattr(config, "tagged_config", lambda repo=None: None)
+    monkeypatch.setattr(config, "tagged_config", lambda repo=None: study.raw)
+    monkeypatch.setattr(config, "CANONICAL_WINDOW", study.raw["window"])
+    cfg = tmp_path / "study.toml"
+    cfg.write_text('[window]\nstart = "2026-11-01"\nend = "2026-11-06"\n'
+                   "dev_days = 5\nholdout_days = 1\n")
+    monkeypatch.setattr(config, "DEFAULT_CONFIG", cfg)
+    config.canonical_holdout_days.cache_clear()
     cmd_features(study, Namespace(segment="holdout"))
     cmd_eval(study, Namespace(segment="holdout", results=res))
     ic = pl.read_csv(res / "holdout_ic.csv")
@@ -116,6 +127,7 @@ def test_holdout_path_trains_on_dev_and_tests_on_holdout(study, tmp_path, monkey
     cmd_search(study, Namespace(segment="holdout", results=res))
     out = json.loads((res / "holdout_strategy.json").read_text())
     assert out["n_days"] == 1  # thresholds come from development history
+    config.canonical_holdout_days.cache_clear()
 
 
 def test_pipeline_features_do_not_read_the_future(study):

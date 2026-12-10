@@ -41,3 +41,8 @@ def test_from_returns_normal_case():
     assert math.isclose(out["sr"], r.mean() / r.std(ddof=1))
     assert out["kurt"] == pytest.approx(3, abs=0.3)
     assert 0 < out["dsr"] < 1
+
+
+def test_too_few_returns_give_nan_not_an_error():
+    for r in ([], [np.nan, np.nan], [0.01], [0.01, 0.02]):
+        assert math.isnan(deflated_sharpe_from_returns(np.array(r, float), 10, 0.01)["dsr"])

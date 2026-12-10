@@ -56,13 +56,13 @@ class Study:
         holdout (configs/study.toml) is treated as asking for holdout data."""
         days = self.days[: self.raw["window"]["dev_days"]]
         if set(days) & canonical_holdout_days():
-            assert_holdout_unlocked()
+            assert_holdout_unlocked(self.raw["window"])
         return days
 
     @property
     def holdout_days(self) -> list[dt.date]:
         """Holdout days. Locked until prereg-v1 exists and CSR_OPEN_HOLDOUT=1 is set."""
-        assert_holdout_unlocked()
+        assert_holdout_unlocked(self.raw["window"])
         return self.days[self.raw["window"]["dev_days"]:]
 
     @property
@@ -86,11 +86,16 @@ def _split(window: dict) -> tuple[list[dt.date], list[dt.date]]:
     return days[: window["dev_days"]], days[window["dev_days"]:]
 
 
+# The study calendar, fixed in code so that editing a config cannot move or empty the
+# holdout. configs/study.toml must agree with it (tests/test_config.py checks this).
+CANONICAL_WINDOW = {"start": "2026-10-07", "end": "2026-12-05", "dev_days": 40,
+                    "holdout_days": 20}
+
+
 @functools.cache
 def canonical_holdout_days() -> frozenset[dt.date]:
-    """Holdout days of the repository's own configs/study.toml, whatever config is loaded."""
-    with open(DEFAULT_CONFIG, "rb") as f:
-        return frozenset(_split(tomllib.load(f)["window"])[1])
+    """The 20 holdout days (2026-11-16 to 2026-12-05), whatever config is loaded."""
+    return frozenset(_split(CANONICAL_WINDOW)[1])
 
 
 def is_holdout_day(d: dt.date) -> bool:
@@ -116,7 +121,13 @@ def prereg_tag_exists(repo: Path = REPO_ROOT) -> bool:
     return out.stdout.strip() == PREREG_TAG
 
 
-def assert_holdout_unlocked() -> None:
+def assert_holdout_unlocked(window: dict | None = None) -> None:
+    """Raise HoldoutLocked unless the holdout may be read.
+
+    Requires CSR_OPEN_HOLDOUT=1, the prereg-v1 tag, a readable configs/study.toml at
+    that tag, and the same [window] in the tagged config, the canonical calendar,
+    the working-tree config and (if given) the config actually loaded.
+    """
     if os.environ.get(HOLDOUT_ENV) != "1":
         raise HoldoutLocked(
             f"Holdout days are locked. Set {HOLDOUT_ENV}=1 only for the single, final "
@@ -125,12 +136,17 @@ def assert_holdout_unlocked() -> None:
     if not prereg_tag_exists():
         raise HoldoutLocked(f"git tag {PREREG_TAG} not found: freeze the pre-registration first.")
     frozen = tagged_config()
-    if frozen is not None:
-        with open(DEFAULT_CONFIG, "rb") as f:
-            current = tomllib.load(f)
-        if frozen["window"] != current["window"]:
-            raise HoldoutLocked("configs/study.toml [window] differs from the prereg-v1 version.")
-        changed = sorted(k for k in set(frozen) | set(current) if frozen.get(k) != current.get(k))
-        if changed:
-            log.warning("configs/study.toml sections changed since %s: %s; list them under "
-                        "Deviations in PREREGISTRATION.md", PREREG_TAG, changed)
+    if frozen is None or "window" not in frozen:
+        raise HoldoutLocked(f"configs/study.toml is not readable at tag {PREREG_TAG}.")
+    with open(DEFAULT_CONFIG, "rb") as f:
+        current = tomllib.load(f)
+    windows = {"prereg-v1": frozen["window"], "canonical": CANONICAL_WINDOW,
+               "configs/study.toml": current["window"]}
+    if window is not None:
+        windows["loaded config"] = window
+    if any(w != CANONICAL_WINDOW for w in windows.values()):
+        raise HoldoutLocked(f"study windows disagree: {windows}")
+    changed = sorted(k for k in set(frozen) | set(current) if frozen.get(k) != current.get(k))
+    if changed:
+        log.warning("configs/study.toml sections changed since %s: %s; list them under "
+                    "Deviations in PREREGISTRATION.md", PREREG_TAG, changed)

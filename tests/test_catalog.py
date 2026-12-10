@@ -38,3 +38,9 @@ def test_quality_report_flags(tmp_path):
     out = tmp_path / "dq.md"
     write_report(con, out)
     assert "Binance Vision" in out.read_text()
+
+
+def test_paths_with_quotes(tmp_path):
+    root = tmp_path / "researcher's data"
+    _write(root, "spot", "BTCUSDT", dt.date(2026, 11, 1), [1, 2], [0, 1], [1.0, 1.0])
+    assert quality_report(connect(root))["rows"].to_list() == [2]

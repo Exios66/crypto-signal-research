@@ -50,7 +50,8 @@ def has_header(first_line: bytes) -> bool:
 def read_csv_bytes(data: bytes, market: str, dataset: str) -> pl.DataFrame:
     """Parse one Binance CSV (bytes) into a typed, normalized DataFrame."""
     names = RAW_COLUMNS[(market, dataset)]
-    first_line = data.split(b"\n", 1)[0]
+    nl = data.find(b"\n")
+    first_line = data if nl < 0 else data[:nl]
     header = has_header(first_line)
     n_fields = len(first_line.split(b","))
     if n_fields != len(names):
@@ -177,9 +178,14 @@ def keep_own_date(df: pl.DataFrame, z: Path, dataset: str) -> pl.DataFrame:
 
 
 def convert(dataset: str | None = None, market: str | None = None, symbol: str | None = None,
-            raw: Path | None = None, out_root: Path | None = None, force: bool = False) -> int:
+            raw: Path | None = None, out_root: Path | None = None, force: bool = False,
+            dates=None) -> int:
+    """Convert every verified zip; ``dates`` (optional) limits daily zips to those days."""
+    wanted = None if dates is None else set(dates)
     n = 0
     for z, mkt, ds, sym, interval in iter_raw_zips(raw or raw_root(), dataset, market, symbol):
+        if wanted is not None and zip_date(z) not in wanted:
+            continue
         if not force and expected_partitions_exist(z, out_dataset_name(ds, interval), mkt, sym,
                                                    out_root):
             continue

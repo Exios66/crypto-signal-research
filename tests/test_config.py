@@ -30,7 +30,32 @@ def test_holdout_locked_without_tag(monkeypatch):
 def test_holdout_opens_with_tag_and_env(monkeypatch):
     monkeypatch.setenv(config.HOLDOUT_ENV, "1")
     monkeypatch.setattr(config, "prereg_tag_exists", lambda repo=None: True)
+    monkeypatch.setattr(config, "tagged_config", lambda repo=None: Study.load().raw)
     assert len(Study.load().holdout_days) == 20
+
+
+def test_config_matches_canonical_calendar():
+    assert Study.load()["window"] == config.CANONICAL_WINDOW
+    assert min(config.canonical_holdout_days()) == dt.date(2026, 11, 16)
+    assert max(config.canonical_holdout_days()) == dt.date(2026, 12, 5)
+
+
+def test_holdout_refused_if_tagged_config_unreadable(monkeypatch):
+    monkeypatch.setenv(config.HOLDOUT_ENV, "1")
+    monkeypatch.setattr(config, "prereg_tag_exists", lambda repo=None: True)
+    monkeypatch.setattr(config, "tagged_config", lambda repo=None: None)
+    with pytest.raises(HoldoutLocked):
+        config.assert_holdout_unlocked()
+
+
+def test_holdout_refused_for_a_different_loaded_window(monkeypatch):
+    monkeypatch.setenv(config.HOLDOUT_ENV, "1")
+    monkeypatch.setattr(config, "prereg_tag_exists", lambda repo=None: True)
+    monkeypatch.setattr(config, "tagged_config", lambda repo=None: Study.load().raw)
+    raw = Study.load().raw
+    other = Study({**raw, "window": {**raw["window"], "dev_days": 30, "holdout_days": 30}})
+    with pytest.raises(HoldoutLocked):
+        _ = other.holdout_days
 
 
 def test_unmeasured_costs_refused():

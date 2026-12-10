@@ -5,8 +5,11 @@ Convention (used everywhere downstream): the bar stamped ``ts`` covers trades in
 that is the moment a decision on row ``ts`` is made. Seconds with no trades are
 kept: volumes and count are 0, ``last`` and ``vwap`` carry the previous last price.
 
-A bar is ``stale`` when no trade has printed for more than ``stale_s`` seconds
-(default 60, the data-quality gap threshold) or none has printed yet. Exchange
+A bar is ``stale`` when, at its decision time (the end of the bar), no trade has
+printed for more than ``stale_s`` seconds (default 60, the data-quality gap
+threshold), or none has printed yet. With bars stamped at whole seconds this is
+``ts - (second of last trade) >= stale_s``: the elapsed time at ``ts + 1s`` is then
+strictly more than ``stale_s``. Exchange
 outages (e.g. USD-M futures, 2026-10-27 00:02:46-00:30:05 UTC) show up as runs of
 stale bars; labels whose window touches one are set to null downstream.
 """
@@ -84,7 +87,7 @@ def one_second_bars(
         bars = bars.with_columns(pl.col("_last_trade").fill_null(carried))
     bars = bars.with_columns(
         (pl.col("_last_trade").is_null()
-         | ((pl.col("ts") - pl.col("_last_trade")) > dt.timedelta(seconds=stale_s))).alias("stale")
+         | ((pl.col("ts") - pl.col("_last_trade")) >= dt.timedelta(seconds=stale_s))).alias("stale")
     )
     return bars.select(BAR_COLUMNS)
 
