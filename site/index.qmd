@@ -25,10 +25,15 @@ Primary metric: mean daily Spearman IC on 20 holdout days with a block-bootstrap
 
 ## Results
 
-<!-- Figure 1: IC by horizon (signal decay)          site/figures/ic_by_horizon.png -->
-<!-- Figure 2: holdout IC by day with intervals      site/figures/holdout_ic_by_day.png -->
-<!-- Figure 3: gross versus net P&L                  site/figures/gross_vs_net.png -->
-<!-- Figure 4: best Sharpe before and after deflation site/figures/sharpe_deflation.png -->
+![Signal decay: mean daily IC by horizon (development days)](figures/ic_by_horizon.png)
+
+![Daily IC with the 95% interval of the mean (holdout once opened; development until then)](figures/dev_ic_by_day.png)
+
+![Best variant: gross versus net P&L](figures/gross_vs_net.png)
+
+![Best Sharpe before and after deflation](figures/sharpe_deflation.png)
+
+{{< include ../results/SUMMARY.md >}}
 
 ## What survived costs
 

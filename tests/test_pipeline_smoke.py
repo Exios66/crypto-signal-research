@@ -97,6 +97,10 @@ def test_dev_pipeline(study, tmp_path):
     cmd_report(study, Namespace(results=res, figures=figs))
     assert {p.name for p in figs.iterdir()} == {"ic_by_horizon.png", "dev_ic_by_day.png",
                                                 "gross_vs_net.png", "sharpe_deflation.png"}
+    text = (res / "SUMMARY.md").read_text()
+    for heading in ("Pre-registered sign models", "Ridge", "Strategy search", "Deflated Sharpe",
+                    "Bid-ask bounce", "volatility tercile", "Binance Vision"):
+        assert heading in text
 
 
 def test_holdout_path_trains_on_dev_and_tests_on_holdout(study, tmp_path, monkeypatch):

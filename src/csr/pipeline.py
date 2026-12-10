@@ -185,7 +185,10 @@ def cmd_report(study: Study, args: argparse.Namespace) -> None:
                              title=dsr["best_variant"])
         figures.sharpe_deflation(dsr["sr"], dsr["sr0"], dsr["dsr"], dsr["n_variants"],
                                  out / "sharpe_deflation.png")
-    log.info("figures in %s", out)
+    from csr import summary
+
+    written = [summary.write(res, "dev")] + ([summary.write(res, seg)] if seg != "dev" else [])
+    log.info("figures in %s; summaries %s", out, [str(w) for w in written])
 
 
 STEPS = {"data": cmd_data, "features": cmd_features, "costs": cmd_costs, "eval": cmd_eval,

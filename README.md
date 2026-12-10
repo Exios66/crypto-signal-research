@@ -4,10 +4,11 @@
 large trades predict BTC and ETH returns over 1 second to 5 minutes, out of
 sample and after trading costs?
 
-**Result.** Not yet: the study is being built. The plan is pre-registered in
-[`PREREGISTRATION.md`](PREREGISTRATION.md) and will be frozen at git tag
-`prereg-v1` before any holdout day is read. The holdout result will be reported
-whatever it shows.
+**Result.** Not yet. Development-day results (days 1-40, where settings were
+chosen) are in [`results/SUMMARY.md`](results/SUMMARY.md); they are not the test.
+The plan is pre-registered in [`PREREGISTRATION.md`](PREREGISTRATION.md) and will be
+frozen at git tag `prereg-v1` before any holdout day is read. The holdout result
+will be reported whatever it shows.
 
 ## Rerun everything
 
@@ -26,9 +27,15 @@ Data goes to `$QDATA_ROOT` (default `~/quant-data/`), **outside** this repo.
 |------|---------|--------|
 | Download + verify + Parquet + quality report | `make data` | `$QDATA_ROOT/raw`, `$QDATA_ROOT/parquet`, `reports/data_quality.md` |
 | Bars, labels, features (development days) | `make features` | `$QDATA_ROOT/derived/features/` |
-| Walk-forward IC tables | `make eval` | `results/dev_ic.csv` |
-| Figures | `make report` | `site/figures/` |
-| Holdout, once, after `prereg-v1` | `make holdout` | `results/holdout_ic.csv` |
+| Half spreads (input to the cost model) | `make costs` | `results/half_spread.csv` |
+| Walk-forward predictions + IC tables | `make eval` | `results/dev_ic.csv`, `dev_daily_ic.csv` |
+| Strategy search + deflated Sharpe | `make search` | `results/dev_search.csv`, `dev_dsr.json`, `runs.csv` |
+| Robustness cuts | `make robustness` | `results/robustness_*.csv` |
+| Figures + summary | `make report` | `site/figures/`, `results/SUMMARY.md` |
+| Holdout, once, after `prereg-v1` | `make holdout` | `results/holdout_*`, `HOLDOUT_SUMMARY.md` |
+
+On the 40 development days `make all` takes about 35 minutes on a 4-core machine
+after the ~2 GB download (features 0.5 min, evaluation ~30 min).
 
 The pieces run on their own too:
 
@@ -59,10 +66,16 @@ src/csr/
   cv.py                purged walk-forward splits with embargo
   models.py            sign rule, one-variable OLS, ridge
   metrics.py           IC, block bootstrap, hit rate, Newey-West
+  evaluate.py          walk-forward predictions + IC tables (dev and holdout)
   backtest.py          cost-aware strategy P&L
+  search.py            strategy search over the variant grid + DSR of the best
+  robustness.py        volatility terciles, groups, bid-ask bounce
+  costs.py             half-spread estimators (bounce, Roll)
   dsr.py               deflated Sharpe ratio
   runs.py              variant log + budget
+  native/flow.c        optional C version of the flow loop (make native / make bench)
   figures.py           every chart on the site
+  summary.py           results/SUMMARY.md
   pipeline.py          the make targets
 tests/               leakage, splits, metrics, accounting, DSR, parsing
 site/index.qmd       case-study page

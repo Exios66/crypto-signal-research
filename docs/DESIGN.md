@@ -461,7 +461,27 @@ that stopped on one bad file and left partial files; a Parquet conversion that c
 skip a day; the H2 sign applied to spot; no bounce check; prices not carried across
 midnight; and tests that did not cover the pipeline's own large-trade path.
 
-### 8.11 Reproducibility
+### 8.11 Bot review of PR #1 (CodeRabbit, CodeAnt)
+
+31 inline comments, triaged one by one. Already fixed by later commits: holdout
+evaluation, OLS models, midnight carry, retried transfers, NaN cost test. Fixed in
+response: holdout calendar fixed in code (`CANONICAL_WINDOW`) and checked against
+the tagged, working-tree and loaded configs; a missing tagged config keeps the
+holdout locked; downloads re-hashed before skipping and the checksum marker written
+last; conversion limited to the segment's dates; stale bars judged at decision time;
+full-precision variant keys, a file lock on `runs.csv`, latest-run-wins Sharpe
+variance; NaN DSR on short samples; `make all` ordered under `-j`; SQL quoting of
+paths; the success rule stated on the sign-model IC; polars >= 1.21.
+
+### 8.12 Results summary
+
+`make report` writes `results/SUMMARY.md` (development days, labelled as such) and,
+after the holdout run, `results/HOLDOUT_SUMMARY.md`: sign-model, ridge and OLS IC
+tables with intervals, the strategy search with gross / net / 2x-cost P&L, the DSR,
+the bounce check, volatility terciles and measured spreads. `site/index.qmd`
+includes it, so the page and the numbers cannot drift apart.
+
+### 8.13 Reproducibility
 
 - `uv.lock` pins every dependency; `.python-version` = 3.12.
 - `make all` = data → features → eval → report; CI runs lint and tests on every push.
