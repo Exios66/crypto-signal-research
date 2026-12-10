@@ -34,16 +34,21 @@ def flow_imbalance(bars: pl.DataFrame, windows: list[int]) -> pl.DataFrame:
 def flow_imbalance_np(buy: np.ndarray, sell: np.ndarray, w: int) -> np.ndarray:
     """Reference NumPy version: each window summed directly, oldest bar first.
 
-    The optional C module (session 12) must match this exactly, so it sums in the
-    same order.
+    The window sums are built by adding the w shifted copies in order (vectorized over
+    rows, sequential over the window), which is the same order of additions as the C
+    module's inner loop, so the two agree bit for bit.
     """
     buy = np.asarray(buy, dtype=np.float64)
     sell = np.asarray(sell, dtype=np.float64)
-    pad = np.zeros(w - 1)
-    bw = np.lib.stride_tricks.sliding_window_view(np.concatenate([pad, buy]), w)
-    sw = np.lib.stride_tricks.sliding_window_view(np.concatenate([pad, sell]), w)
-    b, s = bw.sum(axis=1), sw.sum(axis=1)
+    n = buy.size
+    pb = np.concatenate([np.zeros(w - 1), buy])
+    ps = np.concatenate([np.zeros(w - 1), sell])
+    b = np.zeros(n)
+    s = np.zeros(n)
+    for k in range(w):
+        b += pb[k:k + n]
+        s += ps[k:k + n]
     tot = b + s
-    out = np.zeros_like(tot)
+    out = np.zeros(n)
     np.divide(b - s, tot, out=out, where=tot > 0)
     return out

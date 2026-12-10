@@ -40,6 +40,13 @@ test:
 lint:
 	uv run ruff check src tests
 
+CC ?= cc
+native:           ## build the optional C flow-imbalance module (src/csr/native/libflow.so)
+	$(CC) -O2 -Wall -Wextra -shared -fPIC -o src/csr/native/libflow.so src/csr/native/flow.c
+
+bench: native     ## benchmark C against NumPy and polars on 40 days of 1-second bars
+	$(PY) scripts/bench_flow.py
+
 clean-derived:    ## delete derived features (raw downloads and Parquet are kept)
 	rm -rf "$(QDATA_ROOT)/derived"
 

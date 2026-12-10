@@ -97,8 +97,9 @@ crypto-signal-research/
   site/index.qmd       case study page for the portfolio
 ```
 
-Added while building (section 8): `config.py`, `data.py`, `runs.py`, `costs.py`,
-`pipeline.py`, `configs/study.toml`, `docs/`.
+Added while building (section 8): `config.py`, `data.py`, `evaluate.py`, `search.py`,
+`robustness.py`, `runs.py`, `costs.py`, `native/` (C module), `pipeline.py`,
+`configs/study.toml`, `scripts/bench_flow.py`, `docs/`.
 
 ### Data window
 
@@ -340,7 +341,9 @@ under "Deviations" in `PREREGISTRATION.md`.
 | Market names | `spot`, `futures` (= USD-M, URL prefix `futures/um`) | short partition names |
 | Checksum | Python `hashlib` SHA-256, same check as `shasum -a 256 -c`; download to `.part`, rename only after it verifies | a file that exists has been verified; portable to Linux CI |
 | Missing days | 404 is reported as `missing`, not an error | days not yet published |
-| Retries | 4 with exponential backoff | flaky networks |
+| Retries | 5 attempts, exponential backoff, covering the whole transfer (a body cut off midway is retried); other 4xx fail at once; responses always closed, `.part` always removed | flaky networks; no half-written files |
+| Per-file isolation | one failed file is recorded as `failed`; the rest still download; `make data` exits non-zero at the end | a bad night should not cost the whole run |
+| Daily zip scope | a daily zip writes only rows dated to its own day | a stray next-day row would otherwise make the next zip look converted |
 | Timestamp unit | inferred per value from magnitude (`<1e14` ms, `<1e17` µs, else ns) | no date-based switch to get wrong; mixed files still work |
 | Header | a first field that is not an integer means a header | spot has none, futures has one |
 | Column names | assigned by position, checked by count | header spellings differ from the docs |
@@ -349,13 +352,19 @@ under "Deviations" in `PREREGISTRATION.md`.
 | Dedup | `unique` on the trade id (open time for klines) before writing | repeated rows across files |
 | Kline folders | `klines_<interval>` (e.g. `klines_1m`) | intervals side by side |
 | DuckDB | one view per dataset folder, hive partitioning, `date` typed DATE | `SELECT … FROM aggTrades WHERE symbol=…` |
-| Quality report | per market/symbol/date; gaps measured across day boundaries | a gap at midnight counts on the later day |
+| Quality report | computed one day at a time (a window over 40 days of trades ran out of memory), carrying the previous day's last trade so gaps and jumps across midnight count on the later day; `make data` reports development days only | memory; the holdout stays unseen |
 
 ### 8.2 Time conventions (the leakage contract)
 
 - A bar stamped `t` covers trades in `[t, t+1s)`; its values are known at `t+1s`,
   which is when a decision on row `t` is made.
-- Empty seconds are kept: volumes 0, `last` and `vwap` carry the previous price.
+- Empty seconds are kept: volumes 0, `last` and `vwap` carry the previous price, seeded
+  from the previous day's last trade so nothing resets at midnight.
+- **Stale bars:** no trade for more than 60 s (or none yet). A label is null if any bar
+  from its start to its end is stale; `basis_z` is null if either market is stale.
+  Found on development data: USD-M futures outage, 2026-10-27 00:02:46-00:30:05 UTC.
+- **Skip-one-bar label** `ret_<h>s_skip1 = log last[t+1+h] - log last[t+1]` for the
+  bid-ask-bounce robustness check (the last trade of bar t prints at bid or ask).
 - Label: `ret_h(t) = log last[t+h] − log last[t]`; its information window is
   `(t+1s, t+(h+1)s]`, so `label_end = t + (h+1)s`.
 - Every feature on row `t` uses only bars stamped `≤ t`. Tested two ways: shuffled
@@ -384,8 +393,9 @@ development day as warm-up.
 
 ### 8.5 Models and metrics
 
-- `SignModel`: prediction = pre-registered sign × feature (no fitting).
-- `UnivariateOLS`; `RidgeModel` (StandardScaler + Ridge, α = 1) fitted on complete
+- `SignModel`: prediction = pre-registered sign × feature (no fitting). The basis sign
+  model runs on futures only, where H2 is registered.
+- `UnivariateOLS` for every feature (exploratory: the sign is learned); `RidgeModel` (StandardScaler + Ridge, α = 1) fitted on complete
   training rows only; it predicts NaN if too few complete rows (e.g. a feature still
   warming up).
 - Spearman IC with average ranks for ties, NaN for < 3 points or constant input.
@@ -396,8 +406,11 @@ development day as warm-up.
 
 ### 8.6 Strategy, costs and search
 
-*Backtest engine, variant log and DSR are built; the search loop over the variant grid
-and the threshold rule below are being built (sessions 11–12).*
+Grid (`configs/study.toml` [search.grid]): ridge × 5 horizons × quantiles {0.99, 0.999}
+× 2 markets × 2 symbols = 40 variants, budget 60. Outputs: `results/dev_search.csv`
+(gross / net / 2×-cost Sharpe, turnover), `dev_search_daily.csv`, `dev_dsr.json`,
+`runs.csv`. The holdout trades only the frozen best variant, with thresholds seeded
+from development out-of-sample predictions.
 
 - Rule: when flat and `|pred| > threshold`, take `sign(pred)` and hold `h` bars, then re-check.
 - Position sized to 1 unit of notional at entry; fills at the bar's last price;
@@ -424,9 +437,31 @@ and the threshold rule below are being built (sessions 11–12).*
 
 - `Study.holdout_days`, `csr.data` loaders and every pipeline step raise
   `HoldoutLocked` unless git tag `prereg-v1` exists **and** `CSR_OPEN_HOLDOUT=1`.
-- `make holdout` sets the variable for the one final run.
+- "Holdout" means the days of the repository's own `configs/study.toml`, whatever
+  config is loaded, so a custom `--config` cannot relabel them as development.
+- With the tag present, the `[window]` section must equal the tagged one; other changed
+  sections are logged as warnings (to be listed under Deviations).
+- `make data` fetches development days only; `make holdout` fetches the holdout, trains
+  on every earlier day, tests on the 20 holdout days and trades the frozen variant.
 
-### 8.9 Reproducibility
+### 8.9 Optional C module
+
+- `src/csr/native/flow.c`: the rolling flow imbalance with each window summed oldest
+  first, the same order of additions as `flow_imbalance_np`, so they agree bit for bit
+  (tested). Built with `make native` (`cc -O2 -shared -fPIC`), loaded with ctypes;
+  arrays are made contiguous float64 before the pointer is handed over. No
+  `-ffast-math`: it would let the compiler reorder the sums.
+- `make bench` times polars (the pipeline's path), NumPy and C on 3,456,000 bars.
+
+### 8.10 Review sweep (2026-12-06 to 2026-12-10)
+
+An independent review of the first commit found and this branch fixed: a holdout path
+that tested no holdout rows; a config-based way around the holdout lock; a downloader
+that stopped on one bad file and left partial files; a Parquet conversion that could
+skip a day; the H2 sign applied to spot; no bounce check; prices not carried across
+midnight; and tests that did not cover the pipeline's own large-trade path.
+
+### 8.11 Reproducibility
 
 - `uv.lock` pins every dependency; `.python-version` = 3.12.
 - `make all` = data → features → eval → report; CI runs lint and tests on every push.
