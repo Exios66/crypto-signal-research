@@ -61,8 +61,9 @@ on the Mac mini. Project B (`vol-forecast-hedge-lab`) imports `src/qdata/` from 
 * Flow imbalance: expected sign in all four markets, peak at 5 s, decays by 300 s.
   `flow_1s` at 1 s is negative from bid-ask bounce; the skip-one-bar label turns it positive.
 * Basis: spot follows futures (spot IC ~0.2 at 1-5 s); futures do **not** revert to spot,
-  so the pre-registered futures sign for H2 fails on development data. Recorded before the
-  holdout opens; the pre-registered sign is not changed after seeing this.
+  so the draft pre-registered futures sign for H2 fails on development data. The holdout is
+  untouched, so H2 may still be revised before `prereg-v1` is tagged (owner's decision; if
+  it changes, the pre-registration should say it changed after the development run).
 * Large-trade reversal: IC ~0.01.
 * Strategy search: 36/40 variants positive gross, 0/40 net; best net daily Sharpe -0.26, DSR 0.
 * C module: 5-8x faster than the NumPy reference, about the same as polars; stays optional.
