@@ -1,0 +1,18 @@
+{
+  "best_variant": "ridge:all|-|300s|thr=0.999|futures|BTCUSDT",
+  "best": {
+    "model": "ridge:all",
+    "horizon_s": 300,
+    "quantile": 0.999,
+    "market": "futures",
+    "symbol": "BTCUSDT"
+  },
+  "n_variants": 40,
+  "var_sharpes": 1.750618396065513,
+  "sr": -0.2606990349547038,
+  "sr0": 2.896921797106839,
+  "t_obs": 34,
+  "skew": -0.058194949924012494,
+  "kurt": 9.996039968372903,
+  "dsr": 3.6949677294921247e-65
+}
