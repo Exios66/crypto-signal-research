@@ -1,0 +1,173 @@
+"""Phase 2 end to end on synthetic Parquet, the phase-1 equivalence at pipeline level, the
+budget, selection on development rows only, the paired test, and the locks."""
+
+import datetime as dt
+from argparse import Namespace
+
+import numpy as np
+import polars as pl
+import pytest
+
+from csr import config, phase2, runs
+from csr.config import Phase2Locked, Study
+from csr.data import load_trades
+from csr.pipeline import cmd_eval, cmd_features, cmd_holdout, cmd_phase2, cmd_phase2_forward, cmd_search
+from tests.test_pipeline_smoke import make_study
+
+H = [1, 30]   # the smoke study's horizons stand in for 60 and 300 s
+
+
+@pytest.fixture
+def study(tmp_path, monkeypatch) -> Study:
+    return make_study(tmp_path, monkeypatch)
+
+
+def small_p2() -> dict:
+    p2 = config.load_phase2()
+    n = 1 * len(H) * 3 * 3 * 2 * 2
+    return {**p2, "signal": {**p2["signal"], "horizons_s": H},
+            "grid": {**p2["grid"], "symbols": ["BTCUSDT"], "variant_budget": n},
+            "selection": {**p2["selection"], "min_trades": 1},
+            "evaluation": {**p2["evaluation"], "bootstrap_reps": 500,
+                           "baseline": {**p2["evaluation"]["baseline"], "horizon_s": 30}}}
+
+
+def unlock(monkeypatch):
+    monkeypatch.setenv(config.HOLDOUT_ENV, "1")
+    monkeypatch.setattr(config, "prereg_tag_exists", lambda repo=None: True)
+    monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: True)
+    monkeypatch.setattr(config, "tagged_config", lambda *a, **k: None)
+
+
+def test_registered_grid_is_144_variants_with_the_baseline_among_them():
+    p2 = config.load_phase2()
+    grid = phase2.variant_grid(p2)
+    assert len(grid) == 144 == p2["grid"]["variant_budget"]
+    assert len({phase2.variant_key(p2, v) for v in grid}) == 144
+    assert p2["evaluation"]["baseline"] in grid
+
+
+def test_quote_inputs_and_calm_limit(study):
+    cmd_features(study, Namespace(segment="dev"))
+    p2 = small_p2()
+    phase2.build_inputs(study, p2, "dev", study.dev_days)
+    df = pl.read_parquet(phase2.inputs_path("dev", "BTCUSDT"))
+    assert df.height == len(study.dev_days) * 86_400
+    first = df.filter(pl.col("date") == study.dev_days[0])
+    assert first["calm_limit"].null_count() == 86_400 and not first["calm"].any()
+    # day 2's limit is the median of day 1's rolling 300 s trade count
+    tr = load_trades("futures", "BTCUSDT", study.dev_days[:1], study)
+    sec = tr.with_columns(pl.col("ts").dt.truncate("1s")).group_by("ts").len()
+    day1 = df.filter(pl.col("date") == study.dev_days[0]).select("ts").join(
+        sec, on="ts", how="left").sort("ts")["len"].fill_null(0)
+    want = float(np.median(day1.rolling_sum(300, min_samples=1).to_numpy()))
+    assert df.filter(pl.col("date") == study.dev_days[1])["calm_limit"][0] == want
+
+
+def test_phase2_dev_holdout_end_to_end(study, tmp_path, monkeypatch):
+    res = tmp_path / "results"
+    args = Namespace(segment="dev", results=res)
+    cmd_features(study, args)
+    cmd_eval(study, args)
+    cmd_search(study, args)          # phase 1, for the equivalence check and N = 204
+    p2 = small_p2()
+    phase2.build_inputs(study, p2, "dev", study.dev_days)
+    sel = phase2.search(study, p2, res)
+
+    out = res / "phase2"
+    variants = pl.read_csv(out / "dev_variants.csv")
+    assert variants.height == 72
+    assert runs.n_variants(out / "phase2_runs.csv") == 72
+    assert sel["dsr_n144"]["n_trials"] == 72
+    assert sel["dsr_n204"]["n_trials"] == 72 + 12 and sel["dsr_n204"]["phase1_variants"] == 12
+    assert sel["dev"]["trades"] >= 1
+
+    # taker / fixed / none is the phase-1 strategy, day by day, bit for bit
+    p1 = pl.read_csv(res / "dev_strategy_daily.csv", try_parse_dates=True).filter(
+        pl.col("market") == "futures")
+    p2d = pl.read_csv(out / "dev_daily.csv", try_parse_dates=True).filter(
+        (pl.col("execution") == "taker") & (pl.col("exit") == "fixed") & (pl.col("filter") == "none"))
+    j = p1.join(p2d, on=["symbol", "horizon_s", "quantile", "date"], suffix="_p2")
+    assert j.height == p1.filter(pl.col("quantile").is_in([0.99, 0.999])).height > 0
+    for a, b in (("gross", "gross_p2"), ("net", "net_p2"), ("net_2x", "net_2x_p2"),
+                 ("n_trades", "n_trades_p2"), ("turnover", "taker_notional")):
+        assert (j[a] == j[b]).all(), a
+
+    # every sensitivity is at least as costly as gross; maker variants pay no half spread
+    d = pl.read_csv(out / "dev_daily.csv")
+    assert (d["net"] <= d["gross"] + 1e-15).all() and (d["net_2x"] <= d["net"] + 1e-15).all()
+    assert (d.filter(pl.col("execution") == "taker")["maker_notional"] == 0).all()
+
+    # holdout: phase-1 holdout run first (features + predictions), then phase 2
+    unlock(monkeypatch)
+    cmd_holdout(study, Namespace(segment="holdout", results=res))
+    phase2.build_inputs(study, p2, "holdout", study.holdout_days)
+    test = phase2.holdout(study, p2, res)
+    hv = pl.read_csv(out / "holdout_variants.csv")
+    assert hv.height == 72 and set(hv["segment"]) == {"holdout"}
+    assert test["n_days"] == 1 and len(test["diff_ci_bps"]) == 2
+    assert isinstance(test["demonstrably_better"], bool)
+    phase2.write_summary(res)
+    text = (out / "summary.md").read_text()
+    for s in ("Selection (development days only)", "Holdout test", "Binance Vision"):
+        assert s in text
+
+
+def test_selection_refuses_non_development_rows():
+    s = pl.DataFrame({"segment": ["holdout"], "trades": [100], "sharpe_net": [1.0]})
+    with pytest.raises(ValueError, match="development rows only"):
+        phase2.select(small_p2(), s, pl.DataFrame(), config.REPO_ROOT / "nope.csv")
+
+
+def test_budget_refuses_the_145th_variant(tmp_path):
+    p2 = config.load_phase2()
+    path = tmp_path / "phase2_runs.csv"
+    for v in phase2.variant_grid(p2):
+        runs.log_run({"segment": "dev", "variant": phase2.variant_key(p2, v)}, path, budget=144)
+    with pytest.raises(runs.BudgetExceeded):
+        runs.log_run({"segment": "dev", "variant": "one-more"}, path, budget=144)
+
+
+def test_paired_test_on_known_differences():
+    p2 = small_p2()
+    base, sel = p2["evaluation"]["baseline"], {**p2["evaluation"]["baseline"], "execution": "maker_entry"}
+    days = [dt.date(2026, 11, 1) + dt.timedelta(days=i) for i in range(20)]
+    rows = []
+    for i, d in enumerate(days):
+        common = {"segment": "holdout", "date": d, "n_trades": 5, "unfilled_entries": 0,
+                  "maker_fee": 2e-4, "taker_fee": 5e-4, "half_spread": 1e-6}
+        rows.append({**common, **base, "net": -0.004, "gross": 0.001, "maker_notional": 0.0,
+                     "taker_notional": 10.0})
+        rows.append({**common, **sel, "net": -0.004 + 0.001 + 1e-4 * (i % 3),
+                     "gross": 0.002, "maker_notional": 5.0, "taker_notional": 5.0})
+    daily = pl.DataFrame(rows).with_columns(**{c: pl.lit(0.0) for c in (
+        "net_bnb", "net_2x", "net_alt_fill")})
+    selection = {"selected": sel, "baseline": base, "selected_key": phase2.variant_key(p2, sel),
+                 "baseline_key": phase2.variant_key(p2, base)}
+    t = phase2.paired_test(p2, daily, selection)
+    # 10 bp every day, plus 1 bp x (i mod 3): 7 zeros, 7 ones, 6 twos over 20 days
+    assert t["mean_diff_bps"] == pytest.approx(10 + (7 * 1 + 6 * 2) / 20)
+    assert t["diff_ci_bps"][0] > 0
+    assert t["cover_selected"] > t["cover_baseline"]
+    assert t["demonstrably_better"] and not t["profitable"]
+
+
+def test_phase2_refused_before_prereg_v2(study, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: False)
+    with pytest.raises(Phase2Locked, match="prereg-v2"):
+        cmd_phase2(study, Namespace(segment="dev", results=tmp_path / "r"))
+
+
+def test_forward_days_locked(study, tmp_path, monkeypatch):
+    unlock(monkeypatch)
+    monkeypatch.delenv(config.FORWARD_ENV, raising=False)
+    with pytest.raises(Phase2Locked, match=config.FORWARD_ENV):
+        cmd_phase2_forward(study, Namespace(segment="forward", results=tmp_path / "r"))
+    fwd = config.forward_days(config.load_phase2())
+    assert fwd[0] == dt.date(2026, 12, 6) and len(fwd) == 30
+    with pytest.raises(Phase2Locked):   # the loader guard, whatever the caller
+        load_trades("futures", "BTCUSDT", [fwd[3]], study)
+    monkeypatch.setenv(config.FORWARD_ENV, "1")
+    monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: False)
+    with pytest.raises(Phase2Locked, match="prereg-v2"):
+        load_trades("futures", "BTCUSDT", [fwd[3]], study)

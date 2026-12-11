@@ -16,14 +16,21 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "study.toml"
+PHASE2_CONFIG = REPO_ROOT / "configs" / "phase2.toml"
 PREREG_TAG = "prereg-v1"
+PREREG2_TAG = "prereg-v2"
 HOLDOUT_ENV = "CSR_OPEN_HOLDOUT"
+FORWARD_ENV = "CSR_OPEN_FORWARD"
 
 log = logging.getLogger("csr.config")
 
 
 class HoldoutLocked(RuntimeError):
     """Raised when code asks for holdout days before the plan is frozen and unlocked."""
+
+
+class Phase2Locked(RuntimeError):
+    """Raised when phase 2 would touch real data before prereg-v2, or forward days unlocked."""
 
 
 @dataclass(frozen=True)
@@ -97,23 +104,79 @@ def is_holdout_day(d: dt.date) -> bool:
     return d in canonical_holdout_days()
 
 
-def tagged_config(repo: Path = REPO_ROOT) -> dict[str, Any] | None:
-    """configs/study.toml as frozen at the prereg tag, or None if unavailable."""
+def tagged_config(repo: Path = REPO_ROOT, tag: str = PREREG_TAG,
+                  path: str = "configs/study.toml") -> dict[str, Any] | None:
+    """A config file as frozen at a tag (default: study.toml at prereg-v1), or None."""
     try:
-        out = subprocess.run(["git", "show", f"{PREREG_TAG}:configs/study.toml"], cwd=repo,
+        out = subprocess.run(["git", "show", f"{tag}:{path}"], cwd=repo,
                              capture_output=True, text=True, check=True)
     except (OSError, subprocess.CalledProcessError):
         return None
     return tomllib.loads(out.stdout)
 
 
-def prereg_tag_exists(repo: Path = REPO_ROOT) -> bool:
+def tag_exists(tag: str, repo: Path = REPO_ROOT) -> bool:
     try:
-        out = subprocess.run(["git", "tag", "--list", PREREG_TAG], cwd=repo,
+        out = subprocess.run(["git", "tag", "--list", tag], cwd=repo,
                              capture_output=True, text=True, check=True)
     except (OSError, subprocess.CalledProcessError):
         return False
-    return out.stdout.strip() == PREREG_TAG
+    return out.stdout.strip() == tag
+
+
+def prereg_tag_exists(repo: Path = REPO_ROOT) -> bool:
+    return tag_exists(PREREG_TAG, repo)
+
+
+def prereg2_tag_exists(repo: Path = REPO_ROOT) -> bool:
+    return tag_exists(PREREG2_TAG, repo)
+
+
+def load_phase2(path: Path | None = None) -> dict[str, Any]:
+    with open(path or PHASE2_CONFIG, "rb") as f:
+        return tomllib.load(f)
+
+
+def forward_days(p2: dict[str, Any]) -> list[dt.date]:
+    start = dt.date.fromisoformat(p2["forward"]["start"])
+    return [start + dt.timedelta(days=i) for i in range(p2["forward"]["days"])]
+
+
+@functools.cache
+def canonical_forward_start() -> dt.date:
+    """First forward day of the repository's own configs/phase2.toml."""
+    return dt.date.fromisoformat(load_phase2()["forward"]["start"])
+
+
+def is_forward_day(d: dt.date) -> bool:
+    """Forward days, and anything later, are locked like the holdout."""
+    return d >= canonical_forward_start()
+
+
+def assert_phase2_frozen() -> None:
+    """Phase 2 runs on real data only after configs/phase2.toml is frozen at prereg-v2.
+
+    The pre-registration is declared before the simulator sees any data; this keeps it so.
+    """
+    if not prereg2_tag_exists():
+        raise Phase2Locked(f"git tag {PREREG2_TAG} not found: freeze PREREGISTRATION_PHASE2.md "
+                           "and configs/phase2.toml before running phase 2 on real data.")
+    frozen = tagged_config(tag=PREREG2_TAG, path="configs/phase2.toml")
+    if frozen is not None:
+        current = load_phase2()
+        if frozen["forward"] != current["forward"]:
+            raise Phase2Locked(f"configs/phase2.toml [forward] differs from the {PREREG2_TAG} version.")
+        changed = sorted(k for k in set(frozen) | set(current) if frozen.get(k) != current.get(k))
+        if changed:
+            log.warning("configs/phase2.toml sections changed since %s: %s; list them under "
+                        "Deviations in PREREGISTRATION_PHASE2.md", PREREG2_TAG, changed)
+
+
+def assert_forward_unlocked() -> None:
+    if os.environ.get(FORWARD_ENV) != "1":
+        raise Phase2Locked(f"Forward days are locked. Set {FORWARD_ENV}=1 only for the single "
+                           "confirmatory run (`make phase2-forward`).")
+    assert_phase2_frozen()
 
 
 def assert_holdout_unlocked() -> None:

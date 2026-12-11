@@ -12,16 +12,25 @@ from pathlib import Path
 
 import polars as pl
 
-from csr.config import Study, assert_holdout_unlocked, is_holdout_day
+from csr.config import (
+    Study,
+    assert_forward_unlocked,
+    assert_holdout_unlocked,
+    is_forward_day,
+    is_holdout_day,
+)
 from qdata.paths import derived_root, partition_dir
 
 TRADE_COLS = ["agg_trade_id", "ts", "price", "quantity", "side"]
 
 
 def _guard(days: list[dt.date], study: Study) -> None:
-    """Holdout days (by the repository's canonical window, not the loaded config) are locked."""
+    """Holdout days (by the repository's canonical window, not the loaded config) are locked,
+    and so are phase-2 forward days and anything after them."""
     if any(is_holdout_day(d) for d in days):
         assert_holdout_unlocked()
+    if any(is_forward_day(d) for d in days):
+        assert_forward_unlocked()
 
 
 def load_trades(market: str, symbol: str, days: list[dt.date], study: Study,
