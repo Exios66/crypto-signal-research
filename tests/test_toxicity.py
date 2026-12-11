@@ -61,7 +61,7 @@ def test_fill_rule_and_markout_signs():
     assert buy["m_5s"] == pytest.approx((99 / 100 - 1) * 1e4)      # buyer loses: -100 bp
     assert sell["m_5s"] == pytest.approx(-(99 / 101 - 1) * 1e4)    # seller gains
     assert buy["flow_5s"] == pytest.approx(-0.4)                   # oriented: up-flow is good for a buy
-    assert np.isfinite(buy["m_300s"]) and np.isnan(sell["m_300s"])
+    assert np.isfinite(buy["m_300s"]) and sell["m_300s"] is None
 
 
 def test_markout_null_across_stale_bar():
@@ -74,7 +74,7 @@ def test_markout_null_across_stale_bar():
                               [None] * n, stale=stale))
     r = ev.row(0, named=True)
     assert r["m_5s"] == pytest.approx(0.0)
-    assert np.isnan(r["m_30s"])
+    assert r["m_30s"] is None                      # null, so polars means skip it
 
 
 def test_vpin_uses_completed_buckets_only():

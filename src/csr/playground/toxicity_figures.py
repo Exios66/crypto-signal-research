@@ -36,6 +36,7 @@ def ic_forest(ic: pl.DataFrame, out: Path) -> Path:
         ax.grid(axis="y", visible=False)
         ax.set_title(f"markout {h} s", loc="left", fontsize=9.5)
         ax.set_xlabel("daily IC with adverse markout")
+        ax.set_xticks([-0.05, 0.0, 0.05])
     h, lab = axes[0].get_legend_handles_labels()
     fig.legend(h, lab, loc="outside lower center", ncol=2)
     return _finish(fig, out, "Which pre-fill indicators flag toxic passive fills "

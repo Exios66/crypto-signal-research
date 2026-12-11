@@ -236,7 +236,8 @@ def fill_events(sec: pl.DataFrame) -> pl.DataFrame:
         for c in UNSIGNED:
             ev[c] = s[c].to_numpy().astype(float)[prev]
         out.append(pl.DataFrame(ev))
-    return pl.concat(out).sort("ts", "side")
+    # null, not NaN, so polars aggregations skip markouts that cross a stale bar
+    return pl.concat(out).sort("ts", "side").with_columns(pl.col("^m_\\d+s$").fill_nan(None))
 
 
 # ---------------------------------------------------------------- evaluation
@@ -447,6 +448,20 @@ def run(study: Study, symbols: list[str], days: list[dt.date], out: Path, reps: 
     return summary
 
 
+def fetch(symbols: list[str], start: dt.date, end: dt.date) -> None:
+    """Download, checksum-verify and convert the futures aggTrades and bookDepth files.
+    Raw files and Parquet stay under QDATA_ROOT, outside git (Binance licence)."""
+    from qdata import download, to_parquet
+    bad = [f"{r.status} {r.spec.filename} {r.detail}"
+           for sym in symbols for ds in ("aggTrades", "bookDepth")
+           for r in download.download(MARKET, ds, sym, str(start), str(end))
+           if r.status in ("failed", "missing")]
+    if bad:
+        raise RuntimeError("download problems:\n" + "\n".join(bad))
+    for ds in ("aggTrades", "bookDepth"):
+        to_parquet.convert(dataset=ds, market=MARKET)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--start", default="2026-09-06")
@@ -455,6 +470,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, default=RESULTS)
     p.add_argument("--reps", type=int, default=10_000)
     p.add_argument("--figures-only", action="store_true", help="redraw charts from the CSVs")
+    p.add_argument("--download", action="store_true", help="fetch the data first")
     args = p.parse_args(argv)
     if args.figures_only:
         from csr.playground.toxicity_figures import all_figures
@@ -464,6 +480,9 @@ def main(argv: list[str] | None = None) -> int:
                         datefmt="%H:%M:%S")
     s, e = dt.date.fromisoformat(args.start), dt.date.fromisoformat(args.end)
     days = [s + dt.timedelta(days=i) for i in range((e - s).days + 1)]
+    assert_pre_window(days)
+    if args.download:
+        fetch(args.symbols, s, e)
     print(json.dumps(run(Study.load(), args.symbols, days, args.out, args.reps), indent=2))
     return 0
 

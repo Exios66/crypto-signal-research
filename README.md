@@ -82,6 +82,20 @@ Raw data and derived tables go to `$QDATA_ROOT` (default `~/quant-data/`), never
 the repository. `make help` lists every step; each runs on its own
 (`uv run csr <step>`).
 
+## Playground (exploratory)
+
+Side studies on the 30 days *before* the study window, so they can never see a
+development, holdout or forward day; `csr.playground` refuses any later day. They
+do not change the frozen phases; a finding there is a hypothesis for a new
+pre-registered phase.
+
+- [Toxicity of passive fills](results/playground/toxicity/notes.md)
+  (`make playground-toxicity`). A passive fill on the phase-2 trade-through rule
+  starts about 1 bp behind, mostly within the fill second. That is a third of the
+  maker–taker fee gap. A toxicity score predicts the 5 s markout but is worth
+  only about 0.04 bp per fill, and fails beyond 5 s. Book-depth imbalance (±1%) is
+  the one longer-horizon candidate.
+
 ## Repository layout
 
 ```
@@ -92,6 +106,7 @@ configs/phase2.toml    phase-2 grid, execution rules, fees, selection, forward w
 docs/report.md         the research write-up
 docs/methodology.md    implementation and engineering decisions, at audit level
 results/               generated outputs: summary.md, CSV tables, figures/, runs.csv
+results/playground/    exploratory studies outside the window; never feed the phases
 src/qdata/             data layer: verified downloads, Parquet conversion, DuckDB catalog
 src/csr/               the study
   config.py              study config and the holdout lock
@@ -105,6 +120,7 @@ src/csr/               the study
   quotes.py              phase 2: bid / ask proxies and trade-through prices from trades
   execution.py           phase 2: passive and taker execution, exits, activity filter
   phase2.py              phase 2: the 144-variant grid, selection, paired test, forward lock
+  playground/            exploratory studies on days before the window only (toxicity.py)
   robustness.py          volatility-regime cut
   analysis.py            descriptive extras: futures-spot lead-lag, break-even cost, daily activity
   report.py, figures.py  results/summary.md and every chart
