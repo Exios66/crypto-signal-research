@@ -65,7 +65,7 @@ from csr import bars as bars_mod
 from csr import runs
 from csr.config import REPO_ROOT, Study
 from csr.data import load_trades
-from csr.metrics import spearman_ic, summarize_ic
+from csr.metrics import summarize_ic
 from csr.playground import assert_pre_window
 from csr.quotes import last_quotes, quote_proxies
 from qdata.paths import partition_dir
@@ -309,32 +309,61 @@ def calibration(scored: pl.DataFrame, h: int) -> pl.DataFrame:
         pl.lit(h).alias("horizon_s"))
 
 
+def _boot_ci(x: np.ndarray, reps: int, seed: int) -> tuple[float, float]:
+    """95% interval for the mean of per-day values, resampling days."""
+    if x.size == 0:
+        return math.nan, math.nan
+    rng = np.random.default_rng(seed)
+    lo, hi = np.percentile(x[rng.integers(0, x.size, (reps, x.size))].mean(axis=1), [2.5, 97.5])
+    return float(lo), float(hi)
+
+
 def skip_rule(scored: pl.DataFrame, h: int, fee_bps: float = MAKER_FEE_BPS,
               reps: int = 10_000, seed: int = 0) -> pl.DataFrame:
-    """Per quantile: fills kept, markout of kept vs all, and the daily P&L gain of skipping."""
+    """Per quantile: fills kept, markout of kept vs all, and two per-day gains per posted fill.
+
+    ``gain_vs_post_always`` is the change in maker P&L (markout - fee, summed over the
+    fills kept) against keeping every fill. While the average fill loses money net of the
+    fee, skipping *any* share of fills raises it, so it mostly measures fee avoidance.
+    ``selection_gain`` removes that: it is the gain over skipping the same share of fills
+    at random, ``kept_share * (mean markout kept - mean markout all)``, the same with or
+    without the fee. Only the second says whether the score picks the bad fills."""
     rows = []
     d = scored.filter(pl.col(f"m_{h}s").is_finite())
     for q in (50, 80, 90):
+        keep = pl.col("score") <= pl.col(f"thr_q{q}")
+        m = pl.col(f"m_{h}s")
         per_day = d.group_by("date").agg(
-            pl.len().alias("fills"),
-            (pl.col("score") <= pl.col(f"thr_q{q}")).sum().alias("kept"),
-            (pl.col(f"m_{h}s") - fee_bps).sum().alias("pnl_all_bps"),
-            ((pl.col(f"m_{h}s") - fee_bps) * (pl.col("score") <= pl.col(f"thr_q{q}"))).sum()
-            .alias("pnl_kept_bps"),
-            pl.col(f"m_{h}s").mean().alias("m_all"),
-            pl.col(f"m_{h}s").filter(pl.col("score") <= pl.col(f"thr_q{q}")).mean().alias("m_kept"),
-        ).sort("date")
-        gain = (per_day["pnl_kept_bps"] - per_day["pnl_all_bps"]).to_numpy() / per_day["fills"].to_numpy()
-        rng = np.random.default_rng(seed)
-        boot = gain[rng.integers(0, gain.size, (reps, gain.size))].mean(axis=1) if gain.size else []
-        lo, hi = (np.percentile(boot, [2.5, 97.5]) if gain.size else (np.nan, np.nan))
+            pl.len().alias("fills"), keep.sum().alias("kept"),
+            (m - fee_bps).sum().alias("pnl_all"), ((m - fee_bps) * keep).sum().alias("pnl_kept"),
+            m.mean().alias("m_all"), m.filter(keep).mean().alias("m_kept"),
+        ).sort("date").with_columns((pl.col("kept") / pl.col("fills")).alias("share"))
+        gain = ((per_day["pnl_kept"] - per_day["pnl_all"]) / per_day["fills"]).to_numpy()
+        sel = (per_day["share"] * (per_day["m_kept"] - per_day["m_all"])).fill_null(0.0).to_numpy()
+        g_lo, g_hi = _boot_ci(gain, reps, seed)
+        s_lo, s_hi = _boot_ci(sel, reps, seed)
         rows.append({"horizon_s": h, "skip_above_quantile": q / 100, "test_days": per_day.height,
                      "kept_share": float(per_day["kept"].sum() / per_day["fills"].sum()),
-                     "markout_all_bps": float(d[f"m_{h}s"].mean()),
+                     "markout_all_bps": float(per_day["m_all"].mean()),
                      "markout_kept_bps": float(per_day["m_kept"].mean()),
-                     "gain_bps_per_posted_fill": float(gain.mean()) if gain.size else math.nan,
-                     "gain_ci_lo": float(lo), "gain_ci_hi": float(hi),
-                     "days_gain_positive": int((gain > 0).sum())})
+                     "gain_vs_post_always_bps": float(gain.mean()) if gain.size else math.nan,
+                     "gain_ci_lo": g_lo, "gain_ci_hi": g_hi,
+                     "selection_gain_bps": float(sel.mean()) if sel.size else math.nan,
+                     "selection_ci_lo": s_lo, "selection_ci_hi": s_hi,
+                     "days_selection_positive": int((sel > 0).sum())})
+    return pl.DataFrame(rows)
+
+
+def markout_profile(ev: pl.DataFrame) -> pl.DataFrame:
+    """Average fill: mean / median markout and share of losing fills, by horizon and side."""
+    rows = []
+    for side, g in [("both", ev), ("buy", ev.filter(pl.col("side") == 1)),
+                    ("sell", ev.filter(pl.col("side") == -1))]:
+        for h in HORIZONS:
+            m = g[f"m_{h}s"].drop_nans().drop_nulls()
+            rows.append({"side": side, "horizon_s": h, "fills": m.len(), "mean_bps": m.mean(),
+                         "median_bps": m.median(), "share_negative": float((m < 0).mean()),
+                         "share_zero": float((m == 0).mean())})
     return pl.DataFrame(rows)
 
 
@@ -347,7 +376,7 @@ def run(study: Study, symbols: list[str], days: list[dt.date], out: Path, reps: 
     runs_csv = out / "runs.csv"
     summary: dict = {"days": [str(days[0]), str(days[-1])], "warmup_day": str(days[0]),
                      "symbols": symbols, "horizons_s": HORIZONS, "maker_fee_bps": MAKER_FEE_BPS}
-    ics, deciles, calib, skips = [], [], [], []
+    ics, deciles, calib, skips, profiles, score_ics = [], [], [], [], [], []
     for sym in symbols:
         sec = second_table(study, sym, days)
         ev = fill_events(sec).filter(pl.col("date") != days[0])   # day 1 is warm-up only
@@ -356,6 +385,7 @@ def run(study: Study, symbols: list[str], days: list[dt.date], out: Path, reps: 
         summary[f"{sym}_fills_per_day"] = ev.height / max(ev["date"].n_unique(), 1)
         ic = indicator_ic(ev, reps, seed).with_columns(pl.lit(sym).alias("symbol"))
         ics.append(ic)
+        profiles.append(markout_profile(ev).with_columns(pl.lit(sym).alias("symbol")))
         deciles.append(decile_markouts(ev).with_columns(pl.lit(sym).alias("symbol")))
         for r in ic.iter_rows(named=True):
             runs.log_run({"segment": "pre_window", "variant": f"tox|{r['indicator']}|{r['horizon_s']}s|{sym}",
@@ -369,10 +399,9 @@ def run(study: Study, symbols: list[str], days: list[dt.date], out: Path, reps: 
             calib.append(calibration(scored, h).with_columns(pl.lit(sym).alias("symbol")))
             sk = skip_rule(scored, h, reps=reps, seed=seed).with_columns(pl.lit(sym).alias("symbol"))
             skips.append(sk)
-            oos = scored.filter(pl.col(f"m_{h}s").is_finite())
-            summary[f"{sym}_score_ic_{h}s"] = float(np.nanmean([
-                spearman_ic(g["score"].to_numpy(), -g[f"m_{h}s"].to_numpy())
-                for _, g in oos.group_by("date")]))
+            sic = summarize_ic(scored["score"].to_numpy(), -scored[f"m_{h}s"].to_numpy(),
+                               scored["date"].to_numpy(), reps=reps, seed=seed)
+            score_ics.append({"symbol": sym, "horizon_s": h, **sic})
             for r in sk.iter_rows(named=True):
                 runs.log_run({"segment": "pre_window",
                               "variant": f"tox|ridge_skip_q{r['skip_above_quantile']}|{h}s|{sym}",
@@ -381,7 +410,8 @@ def run(study: Study, symbols: list[str], days: list[dt.date], out: Path, reps: 
                               "n_days": r["test_days"]}, runs_csv)
         log.info("%s: %d fills", sym, ev.height)
     tables = {"indicator_ic": pl.concat(ics), "decile_markouts": pl.concat(deciles),
-              "score_calibration": pl.concat(calib), "skip_rule": pl.concat(skips)}
+              "score_calibration": pl.concat(calib), "skip_rule": pl.concat(skips),
+              "markout_profile": pl.concat(profiles), "score_ic": pl.DataFrame(score_ics)}
     for name, df in tables.items():
         df.write_csv(out / f"{name}.csv", float_precision=5)
     summary["n_variants_logged"] = runs.n_variants(runs_csv, segment="pre_window")

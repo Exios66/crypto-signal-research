@@ -142,3 +142,21 @@ def test_run_end_to_end(tmp_path, monkeypatch):
     cal = pl.read_csv(out / "score_calibration.csv")
     assert cal["decile"].unique().sort().to_list() == list(range(1, 11))
     assert s["n_variants_logged"] == len(tox.INDICATORS) * 4 + 3 * 4
+
+
+def test_selection_gain_is_zero_for_a_random_score():
+    """A useless score still 'gains' by skipping fills that lose money net of the fee;
+    the selection gain removes that and sits at zero."""
+    rng = np.random.default_rng(0)
+    n_days, per = 20, 5000
+    m = rng.normal(-1.0, 3.0, n_days * per)
+    d = pl.DataFrame({"date": pl.Series([D0 + dt.timedelta(days=i) for i in range(n_days)]).gather(
+                          np.repeat(np.arange(n_days), per)),
+                      "m_30s": m, "score": rng.normal(size=m.size)}).with_columns(
+        pl.lit(0.0).alias("thr_q50"), pl.lit(0.84).alias("thr_q80"), pl.lit(1.28).alias("thr_q90"))
+    sk = tox.skip_rule(d, 30, reps=500).row(0, named=True)
+    assert sk["gain_vs_post_always_bps"] == pytest.approx(0.5 * 3.0, abs=0.1)
+    assert sk["selection_ci_lo"] < 0 < sk["selection_ci_hi"]
+    # a score that knows the markout picks the bad fills
+    good = tox.skip_rule(d.with_columns((-pl.col("m_30s")).alias("score")), 30, reps=500).row(0, named=True)
+    assert good["selection_ci_lo"] > 0

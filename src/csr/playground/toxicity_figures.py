@@ -66,24 +66,25 @@ def calibration(cal: pl.DataFrame, out: Path) -> Path:
 
 
 def skip_gain(sk: pl.DataFrame, out: Path) -> Path:
-    """Change in maker P&L per posted fill from skipping high-score fills, 95% day-bootstrap."""
+    """Selection gain of skipping high-score fills over skipping the same share at random
+    (bp per posted fill, 95% day-bootstrap). Zero = the score picks fills no better than chance."""
     fig, axes = plt.subplots(1, 4, figsize=(12.5, 3.2), sharey=False, layout="constrained")
     for ax, h in zip(axes, HORIZONS, strict=True):
         for k, (sym, (color, marker, name)) in enumerate(SYMBOLS.items()):
             g = sk.filter((pl.col("symbol") == sym) & (pl.col("horizon_s") == h)) \
                 .sort("skip_above_quantile")
             x = np.arange(g.height) + (-0.1 if k == 0 else 0.1)
-            ax.vlines(x, g["gain_ci_lo"], g["gain_ci_hi"], color=color, lw=1.6)
-            ax.scatter(x, g["gain_bps_per_posted_fill"], color=color, marker=marker, s=26,
+            ax.vlines(x, g["selection_ci_lo"], g["selection_ci_hi"], color=color, lw=1.6)
+            ax.scatter(x, g["selection_gain_bps"], color=color, marker=marker, s=26,
                        zorder=3, edgecolor="white", linewidth=0.8, label=name)
         ax.axhline(0, color=INK_2, lw=0.8)
         ax.set_xticks(range(3), ["skip top 50%", "top 20%", "top 10%"], fontsize=8)
         ax.grid(axis="x", visible=False)
         ax.set_title(f"markout {h} s", loc="left", fontsize=9.5)
-    axes[0].set_ylabel("gain, bp per posted fill")
+    axes[0].set_ylabel("gain over random skip, bp per fill")
     h, lab = axes[0].get_legend_handles_labels()
     fig.legend(h, lab, loc="outside lower center", ncol=2)
-    return _finish(fig, out, "Skip rule: maker P&L gain net of the 2 bp fee, test days only")
+    return _finish(fig, out, "Skip rule: does the score pick the bad fills? (test days only)")
 
 
 def all_figures(res: Path) -> list[Path]:
