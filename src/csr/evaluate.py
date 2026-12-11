@@ -25,7 +25,13 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from csr.config import Study, assert_holdout_unlocked
+from csr.config import (
+    Study,
+    assert_forward_unlocked,
+    assert_holdout_unlocked,
+    forward_days,
+    load_phase2,
+)
 from csr.cv import walk_forward_splits
 from csr.data import feature_path
 from csr.features import flow_col, registered_sign
@@ -59,19 +65,46 @@ def pred_path(segment: str, symbol: str, market: str, h: int, root: Path | None 
         / f"market={market}" / f"h={h}" / "part-0.parquet"
 
 
+SEGMENTS = ("dev", "holdout", "forward")
+
+
+def _unlock(segment: str) -> None:
+    if segment not in SEGMENTS:
+        raise ValueError(f"unknown segment {segment}")
+    if segment != "dev":
+        assert_holdout_unlocked()
+    if segment == "forward":
+        assert_forward_unlocked()
+
+
 def load_segment_table(study: Study, segment: str, symbol: str, market: str) -> pl.DataFrame:
+    """The segment's feature table stacked after every earlier segment's."""
+    _unlock(segment)
+    upto = SEGMENTS[: SEGMENTS.index(segment) + 1]
+    return pl.concat([pl.read_parquet(feature_path(s, symbol, market)) for s in upto],
+                     how="vertical")
+
+
+def scored_days(study: Study, segment: str) -> list[dt.date]:
+    """The days a segment's predictions are scored on."""
+    _unlock(segment)
     if segment == "dev":
-        return pl.read_parquet(feature_path("dev", symbol, market))
-    assert_holdout_unlocked()
-    return pl.concat([pl.read_parquet(feature_path("dev", symbol, market)),
-                      pl.read_parquet(feature_path("holdout", symbol, market))], how="vertical")
+        return study.dev_days
+    if segment == "holdout":
+        return study.holdout_days
+    return forward_days(load_phase2())
 
 
 def test_days_and_min_train(study: Study, segment: str) -> tuple[list[dt.date], int]:
+    """All days up to the segment's last, and how many come first as training only.
+
+    Holdout (forward) day k trains on every earlier day, development (and holdout) included."""
+    _unlock(segment)
     if segment == "dev":
         return study.dev_days, study["cv"]["min_train_days"]
-    assert_holdout_unlocked()
-    return study.days, len(study.dev_days)
+    if segment == "holdout":
+        return study.days, len(study.dev_days)
+    return study.days + forward_days(load_phase2()), len(study.days)
 
 
 def predict_one(study: Study, df: pl.DataFrame, market: str, h: int, days: list[dt.date],
@@ -129,8 +162,8 @@ def run(study: Study, segment: str, results: Path) -> tuple[pl.DataFrame, pl.Dat
             df = load_segment_table(study, segment, sym, mkt)
             for h in study.horizons:
                 preds = predict_one(study, df, mkt, h, days, min_train)
-                if segment != "dev":  # score holdout days only; dev days were training data
-                    preds = preds.filter(~pl.col("date").is_in(study.dev_days))
+                if segment != "dev":  # score this segment only; earlier days were training data
+                    preds = preds.filter(pl.col("date").is_in(scored_days(study, segment)))
                 out = pred_path(segment, sym, mkt, h)
                 out.parent.mkdir(parents=True, exist_ok=True)
                 preds.write_parquet(out, compression="zstd")
