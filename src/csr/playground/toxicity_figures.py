@@ -42,11 +42,11 @@ def ic_forest(ic: pl.DataFrame, out: Path) -> Path:
                    f"({ic['n_days'].max()} days, 95% interval)")
 
 
-def calibration(cal: pl.DataFrame, out: Path) -> Path:
+def calibration(cal: pl.DataFrame, out: Path, model: str = "ridge_winsor") -> Path:
     """Walk-forward ridge score: predicted vs realized adverse markout by score decile."""
     fig, axes = plt.subplots(1, 4, figsize=(12.5, 3.4), layout="constrained")
     for ax, h in zip(axes, HORIZONS, strict=True):
-        g = cal.filter(pl.col("horizon_s") == h)
+        g = cal.filter((pl.col("horizon_s") == h) & (pl.col("model") == model))
         if g.is_empty():
             ax.set_visible(False)
             continue
@@ -62,16 +62,17 @@ def calibration(cal: pl.DataFrame, out: Path) -> Path:
     axes[0].set_ylabel("realized adverse (bp)")
     h, lab = axes[0].get_legend_handles_labels()
     fig.legend(h, lab, loc="outside lower center", ncol=2)
-    return _finish(fig, out, "Toxicity score out of sample: deciles vs the diagonal")
+    return _finish(fig, out, f"Toxicity score ({model}) out of sample: deciles vs the diagonal")
 
 
-def skip_gain(sk: pl.DataFrame, out: Path) -> Path:
+def skip_gain(sk: pl.DataFrame, out: Path, model: str = "ridge_winsor") -> Path:
     """Selection gain of skipping high-score fills over skipping the same share at random
     (bp per posted fill, 95% day-bootstrap). Zero = the score picks fills no better than chance."""
     fig, axes = plt.subplots(1, 4, figsize=(12.5, 3.2), sharey=False, layout="constrained")
     for ax, h in zip(axes, HORIZONS, strict=True):
         for k, (sym, (color, marker, name)) in enumerate(SYMBOLS.items()):
-            g = sk.filter((pl.col("symbol") == sym) & (pl.col("horizon_s") == h)) \
+            g = sk.filter((pl.col("symbol") == sym) & (pl.col("horizon_s") == h)
+                          & (pl.col("model") == model)) \
                 .sort("skip_above_quantile")
             x = np.arange(g.height) + (-0.1 if k == 0 else 0.1)
             ax.vlines(x, g["selection_ci_lo"], g["selection_ci_hi"], color=color, lw=1.6)
@@ -84,7 +85,7 @@ def skip_gain(sk: pl.DataFrame, out: Path) -> Path:
     axes[0].set_ylabel("gain over random skip, bp per fill")
     h, lab = axes[0].get_legend_handles_labels()
     fig.legend(h, lab, loc="outside lower center", ncol=2)
-    return _finish(fig, out, "Skip rule: does the score pick the bad fills? (test days only)")
+    return _finish(fig, out, f"Skip rule ({model}): does the score pick the bad fills? (test days only)")
 
 
 def all_figures(res: Path) -> list[Path]:

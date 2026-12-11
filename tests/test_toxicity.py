@@ -138,10 +138,11 @@ def test_run_end_to_end(tmp_path, monkeypatch):
     assert ic["n_days"].max() == 7                       # day 1 is warm-up only
     sk = pl.read_csv(out / "skip_rule.csv")
     assert sk["test_days"].to_list() == [2] * sk.height  # days 7 and 8 after 5 training days
+    assert set(sk["model"]) == set(tox.MODELS)
     assert (sk["kept_share"] > 0).all() and (sk["kept_share"] <= 1).all()
     cal = pl.read_csv(out / "score_calibration.csv")
     assert cal["decile"].unique().sort().to_list() == list(range(1, 11))
-    assert s["n_variants_logged"] == len(tox.INDICATORS) * 4 + 3 * 4
+    assert s["n_variants_logged"] == len(tox.INDICATORS) * 4 + 3 * 4 * len(tox.MODELS)
 
 
 def test_selection_gain_is_zero_for_a_random_score():
@@ -160,3 +161,14 @@ def test_selection_gain_is_zero_for_a_random_score():
     # a score that knows the markout picks the bad fills
     good = tox.skip_rule(d.with_columns((-pl.col("m_30s")).alias("score")), 30, reps=500).row(0, named=True)
     assert good["selection_ci_lo"] > 0
+
+
+def test_flow_is_bounded_and_zero_after_quiet_spell():
+    q = [0.1, 0.2, 0.7, 0.3] + [0.0] * 8
+    df = pl.DataFrame({"buy_vol": q, "sell_vol": [0.0, 0.0, 0.0, 0.0] + [0.0] * 8,
+                       "n_trades": [1, 1, 1, 1] + [0] * 8}).with_columns(
+        pl.col("sell_vol").cast(pl.Float64))
+    f = df.select(tox.flow_expr(3))["flow_3s"].to_list()
+    assert f[:4] == [1.0, 1.0, 1.0, 1.0]
+    assert f[-5:] == [0.0] * 5                      # window empty: exactly 0, not residual/residual
+    assert all(-1.0 <= v <= 1.0 for v in f)

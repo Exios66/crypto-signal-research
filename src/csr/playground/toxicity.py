@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import itertools
 import json
 import logging
 import math
@@ -103,6 +104,18 @@ def _depth_table(symbol: str, days: list[dt.date], root: Path | None = None) -> 
     )
 
 
+def flow_expr(w: int) -> pl.Expr:
+    """Order-flow imbalance over the last ``w`` bars, in [-1, 1]; 0 when no trade.
+
+    Rolling float sums keep a residual after the window empties, so 0/0 would come out as
+    residual/residual (seen as values near 4); the integer trade count decides emptiness."""
+    def roll(c):
+        return pl.col(c).rolling_sum(w, min_samples=1)
+    f = (roll("buy_vol") - roll("sell_vol")) / (roll("buy_vol") + roll("sell_vol"))
+    return (pl.when(roll("n_trades") > 0).then(f.clip(-1.0, 1.0)).otherwise(0.0)
+            .fill_nan(0.0).alias(f"flow_{w}s"))
+
+
 def second_table(study: Study, symbol: str, days: list[dt.date],
                  root: Path | None = None) -> pl.DataFrame:
     """Bars, quote proxies and every indicator on the continuous 1 s grid of ``days``.
@@ -144,9 +157,9 @@ def second_table(study: Study, symbol: str, days: list[dt.date],
     r1 = lr.diff().fill_null(0.0)
     def roll(c, w):
         return pl.col(c).rolling_sum(w, min_samples=1)
+
     df = df.with_columns(
-        *[((roll("buy_vol", w) - roll("sell_vol", w)) / (roll("buy_vol", w) + roll("sell_vol", w)))
-          .fill_nan(0.0).alias(f"flow_{w}s") for w in (5, 30, 60)],
+        *[flow_expr(w) for w in (5, 30, 60)],
         (lr - lr.shift(10)).alias("ret_10s"),
         (lr - lr.shift(60)).alias("ret_60s"),
         pl.col("large").rolling_sum(30, min_samples=1).alias("large_30s"),
@@ -263,10 +276,19 @@ def _design(ev: pl.DataFrame, cols: list[str]) -> np.ndarray:
     return ev.select(cols).to_numpy().astype(float)
 
 
+MODELS = {"ridge_raw": None, "ridge_winsor": 0.5}   # name -> winsorizing percentile
+
+
 def walk_forward_score(ev: pl.DataFrame, h: int, min_train_days: int = 5, alpha: float = 1.0,
-                       max_train_rows: int = 400_000, seed: int = 0) -> pl.DataFrame:
+                       max_train_rows: int = 400_000, seed: int = 0,
+                       winsor: float | None = None) -> pl.DataFrame:
     """Out-of-sample toxicity score for adverse_h: ridge refit before every test day on all
-    earlier days' fills, plus the training days' fitted-score quantiles for the skip rule."""
+    earlier days' fills, plus the training days' fitted-score quantiles for the skip rule.
+
+    ``winsor`` (percent) clips every feature, and the training target, at the training
+    rows' ``winsor`` and ``100 - winsor`` percentiles; the test day is clipped with the
+    training bounds. Without it, fat tails (markouts of +-100 bp, spreads of 1000 ticks)
+    drive the least-squares fit."""
     cols = [c for c in INDICATORS if ev[c].is_finite().any()]
     y_all = -ev[f"m_{h}s"].to_numpy()
     X_all = _design(ev, cols)
@@ -282,14 +304,17 @@ def walk_forward_score(ev: pl.DataFrame, h: int, min_train_days: int = 5, alpha:
         if tr.size > max_train_rows:
             tr = np.sort(rng.choice(tr, max_train_rows, replace=False))
         te = np.flatnonzero(date == np.datetime64(d))
-        mu, sd = X_all[tr].mean(axis=0), X_all[tr].std(axis=0)
+        X, Xt, y = X_all[tr], X_all[te], y_all[tr]
+        if winsor is not None:
+            lo, hi = np.percentile(X, [winsor, 100 - winsor], axis=0)
+            X, Xt = np.clip(X, lo, hi), np.clip(Xt, lo, hi)
+            y = np.clip(y, *np.percentile(y, [winsor, 100 - winsor]))
+        mu, sd = X.mean(axis=0), X.std(axis=0)
         sd[sd == 0] = 1.0
-        Z = (X_all[tr] - mu) / sd
-        yc = y_all[tr] - y_all[tr].mean()
-        beta = np.linalg.solve(Z.T @ Z + alpha * np.eye(len(cols)), Z.T @ yc)
-        fitted = Z @ beta + y_all[tr].mean()
-        Zt = (X_all[te] - mu) / sd
-        pred = Zt @ beta + y_all[tr].mean()
+        Z = (X - mu) / sd
+        beta = np.linalg.solve(Z.T @ Z + alpha * np.eye(len(cols)), Z.T @ (y - y.mean()))
+        fitted = Z @ beta + y.mean()
+        pred = ((Xt - mu) / sd) @ beta + y.mean()
         qs = {f"thr_q{int(q * 100)}": float(np.quantile(fitted, q)) for q in (0.5, 0.8, 0.9)}
         parts.append(pl.DataFrame({"row": te, "score": pred}).with_columns(
             pl.lit(h).alias("horizon_s"), *[pl.lit(v).alias(k) for k, v in qs.items()]))
@@ -392,22 +417,23 @@ def run(study: Study, symbols: list[str], days: list[dt.date], out: Path, reps: 
                           "model": "indicator", "feature": r["indicator"], "horizon_s": r["horizon_s"],
                           "market": MARKET, "symbol": sym, "mean_ic": r["mean_ic"],
                           "n_days": r["n_days"]}, runs_csv)
-        for h in (5, 30, 60, 300):
-            scored = walk_forward_score(ev, h, seed=seed)
+        for (model, winsor), h in itertools.product(MODELS.items(), (5, 30, 60, 300)):
+            scored = walk_forward_score(ev, h, seed=seed, winsor=winsor)
             if scored.height == 0:
                 continue
-            calib.append(calibration(scored, h).with_columns(pl.lit(sym).alias("symbol")))
-            sk = skip_rule(scored, h, reps=reps, seed=seed).with_columns(pl.lit(sym).alias("symbol"))
+            tag = [pl.lit(sym).alias("symbol"), pl.lit(model).alias("model")]
+            calib.append(calibration(scored, h).with_columns(*tag))
+            sk = skip_rule(scored, h, reps=reps, seed=seed).with_columns(*tag)
             skips.append(sk)
             sic = summarize_ic(scored["score"].to_numpy(), -scored[f"m_{h}s"].to_numpy(),
                                scored["date"].to_numpy(), reps=reps, seed=seed)
-            score_ics.append({"symbol": sym, "horizon_s": h, **sic})
+            score_ics.append({"symbol": sym, "model": model, "horizon_s": h, **sic})
             for r in sk.iter_rows(named=True):
                 runs.log_run({"segment": "pre_window",
-                              "variant": f"tox|ridge_skip_q{r['skip_above_quantile']}|{h}s|{sym}",
-                              "model": "ridge", "feature": "all", "horizon_s": h,
+                              "variant": f"tox|{model}_skip_q{r['skip_above_quantile']}|{h}s|{sym}",
+                              "model": model, "feature": "all", "horizon_s": h,
                               "threshold": r["skip_above_quantile"], "market": MARKET, "symbol": sym,
-                              "n_days": r["test_days"]}, runs_csv)
+                              "mean_ic": sic["mean_ic"], "n_days": r["test_days"]}, runs_csv)
         log.info("%s: %d fills", sym, ev.height)
     tables = {"indicator_ic": pl.concat(ics), "decile_markouts": pl.concat(deciles),
               "score_calibration": pl.concat(calib), "skip_rule": pl.concat(skips),
