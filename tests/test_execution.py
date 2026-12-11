@@ -210,3 +210,15 @@ def test_no_look_ahead(execution):
     else:
         assert [f for f in d1.fills if f.bar < k] == [f for f in d2.fills if f.bar < k]
         assert len(d1.fills) > 4
+
+
+def test_maker_both_exit_on_the_last_bar_is_a_taker_close():
+    n = 30
+    pred = np.zeros(n)
+    pred[10] = 1.0
+    min_sell, max_buy = np.full(n, NAN), np.full(n, NAN)
+    min_sell[11] = 99.0                # entry fill on bar 11; exit decided on 23
+    max_buy[29] = 101.0                # only the last bar would take the passive exit
+    b = book_from(n, pred=pred, min_sell=min_sell, max_buy=max_buy)
+    day = simulate_day(b, Rule("maker_both", "fixed", "none", 12), 0.5)
+    assert [(f.bar, f.maker) for f in day.fills] == [(11, True), (29, False)]

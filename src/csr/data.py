@@ -54,4 +54,6 @@ def feature_path(segment: str, symbol: str, market: str, root: Path | None = Non
 def load_features(segment: str, symbol: str, market: str, root: Path | None = None) -> pl.DataFrame:
     if segment != "dev":
         assert_holdout_unlocked()
+    if segment == "forward":
+        assert_forward_unlocked()
     return pl.read_parquet(feature_path(segment, symbol, market, root))

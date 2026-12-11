@@ -142,10 +142,15 @@ def forward_days(p2: dict[str, Any]) -> list[dt.date]:
     return [start + dt.timedelta(days=i) for i in range(p2["forward"]["days"])]
 
 
+# First forward day as declared in PREREGISTRATION_PHASE2.md. The lock starts at the earlier
+# of this and the config's [forward].start, so editing the config can never unlock a day.
+FORWARD_LOCK_FROM = dt.date(2026, 12, 6)
+
+
 @functools.cache
 def canonical_forward_start() -> dt.date:
-    """First forward day of the repository's own configs/phase2.toml."""
-    return dt.date.fromisoformat(load_phase2()["forward"]["start"])
+    """First locked forward day: configs/phase2.toml's start, never later than declared."""
+    return min(FORWARD_LOCK_FROM, dt.date.fromisoformat(load_phase2()["forward"]["start"]))
 
 
 def is_forward_day(d: dt.date) -> bool:

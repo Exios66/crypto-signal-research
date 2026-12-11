@@ -24,8 +24,9 @@ Exit, counted from the entry fill bar ``f``:
 
 The exit is a taker fill at ``last[e]`` (``taker``, ``maker_entry``), or, for
 ``maker_both``, a passive order at the opposite proxy posted at the end of bar ``e``,
-filled under the same trade-through rule in bars ``e+1 .. e+ttl``; unfilled, the
-position is closed with a taker fill at the last price of bar ``e+ttl``. Once flat, the
+filled under the same trade-through rule in bars ``e+1 .. e+ttl`` (never on the day's last
+bar); unfilled, the position is closed with a taker fill at the last price of bar
+``e+ttl``, or of the last bar if that comes first. Once flat, the
 next entry can be decided on the bar the position closed.
 
 End of day: every exit is moved to the last bar at the latest and filled there as a
@@ -128,7 +129,8 @@ class DayTrades:
     target: np.ndarray | None = None          # taker variants: -1/0/+1 per bar
     fills: list[Fill] = field(default_factory=list)  # passive variants
     unfilled_entries: int = 0
-    taker_exits: int = 0                       # maker_both: passive exits that timed out
+    taker_exits: int = 0                       # maker_both: passive exits closed by a taker
+                                               # fill (10-bar timeout or the end of the day)
 
 
 def _candidates(book: DayBook, rule: Rule, threshold: float) -> np.ndarray:
@@ -207,7 +209,8 @@ def _simulate_passive(book: DayBook, rule: Rule, threshold: float) -> DayTrades:
         x = None
         if rule.execution == "maker_both" and e < last_bar:
             opp = float(book.ask[e] if side > 0 else book.bid[e])
-            x = _passive_fill(book, rule, side < 0, opp, e + 1, min(e + rule.ttl, last_bar))
+            # the last bar is the end-of-day close, always a taker fill (§8.3)
+            x = _passive_fill(book, rule, side < 0, opp, e + 1, min(e + rule.ttl, last_bar - 1))
             if x is not None:
                 out.fills.append(Fill(x, -units, opp, maker=True))
             else:

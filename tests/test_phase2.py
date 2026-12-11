@@ -9,8 +9,8 @@ import polars as pl
 import pytest
 
 from csr import config, phase2, runs
-from csr.config import Phase2Locked, Study
-from csr.data import load_trades
+from csr.config import HoldoutLocked, Phase2Locked, Study
+from csr.data import load_features, load_trades
 from csr.pipeline import cmd_eval, cmd_features, cmd_holdout, cmd_phase2, cmd_phase2_forward, cmd_search
 from tests.test_pipeline_smoke import make_study
 
@@ -32,11 +32,16 @@ def small_p2() -> dict:
                            "baseline": {**p2["evaluation"]["baseline"], "horizon_s": 30}}}
 
 
-def unlock(monkeypatch):
-    monkeypatch.setenv(config.HOLDOUT_ENV, "1")
-    monkeypatch.setattr(config, "prereg_tag_exists", lambda repo=None: True)
+def freeze(monkeypatch):
+    """As if prereg-v2 were tagged (no tagged config to compare against)."""
     monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: True)
     monkeypatch.setattr(config, "tagged_config", lambda *a, **k: None)
+
+
+def unlock(monkeypatch):
+    freeze(monkeypatch)
+    monkeypatch.setenv(config.HOLDOUT_ENV, "1")
+    monkeypatch.setattr(config, "prereg_tag_exists", lambda repo=None: True)
 
 
 def test_registered_grid_is_144_variants_with_the_baseline_among_them():
@@ -47,7 +52,8 @@ def test_registered_grid_is_144_variants_with_the_baseline_among_them():
     assert p2["evaluation"]["baseline"] in grid
 
 
-def test_quote_inputs_and_calm_limit(study):
+def test_quote_inputs_and_calm_limit(study, monkeypatch):
+    freeze(monkeypatch)
     cmd_features(study, Namespace(segment="dev"))
     p2 = small_p2()
     phase2.build_inputs(study, p2, "dev", study.dev_days)
@@ -71,6 +77,9 @@ def test_phase2_dev_holdout_end_to_end(study, tmp_path, monkeypatch):
     cmd_eval(study, args)
     cmd_search(study, args)          # phase 1, for the equivalence check and N = 204
     p2 = small_p2()
+    with pytest.raises(Phase2Locked, match="prereg-v2"):   # every step, not just the CLI
+        phase2.build_inputs(study, p2, "dev", study.dev_days)
+    freeze(monkeypatch)
     phase2.build_inputs(study, p2, "dev", study.dev_days)
     sel = phase2.search(study, p2, res)
 
@@ -98,6 +107,11 @@ def test_phase2_dev_holdout_end_to_end(study, tmp_path, monkeypatch):
     assert (d["net"] <= d["gross"] + 1e-15).all() and (d["net_2x"] <= d["net"] + 1e-15).all()
     assert (d.filter(pl.col("execution") == "taker")["maker_notional"] == 0).all()
 
+    # holdout predictions cannot leak into thresholds while the holdout is locked
+    monkeypatch.delenv(config.HOLDOUT_ENV, raising=False)
+    with pytest.raises(HoldoutLocked):
+        phase2.run_grid(study, p2, "dev", phase2.variant_grid(p2)[:1], history_segments=("holdout",))
+
     # holdout: phase-1 holdout run first (features + predictions), then phase 2
     unlock(monkeypatch)
     cmd_holdout(study, Namespace(segment="holdout", results=res))
@@ -111,6 +125,8 @@ def test_phase2_dev_holdout_end_to_end(study, tmp_path, monkeypatch):
     text = (out / "summary.md").read_text()
     for s in ("Selection (development days only)", "Holdout test", "Binance Vision"):
         assert s in text
+    with pytest.raises(phase2.SelectionFrozen):   # no re-selection after seeing the holdout
+        phase2.search(study, p2, res)
 
 
 def test_selection_refuses_non_development_rows():
@@ -171,3 +187,25 @@ def test_forward_days_locked(study, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: False)
     with pytest.raises(Phase2Locked, match="prereg-v2"):
         load_trades("futures", "BTCUSDT", [fwd[3]], study)
+
+
+def test_forward_lock_cannot_be_moved_by_editing_the_config(study, monkeypatch):
+    p2 = config.load_phase2()
+    later = {**p2, "forward": {**p2["forward"], "start": "2027-02-01"}}
+    monkeypatch.setattr(config, "load_phase2", lambda path=None: later)
+    config.canonical_forward_start.cache_clear()
+    try:
+        assert config.is_forward_day(dt.date(2026, 12, 6))
+        with pytest.raises(Phase2Locked):
+            load_trades("futures", "BTCUSDT", [dt.date(2026, 12, 10)], study)
+    finally:
+        config.canonical_forward_start.cache_clear()
+
+
+def test_derived_forward_tables_need_the_forward_lock(monkeypatch):
+    unlock(monkeypatch)
+    monkeypatch.delenv(config.FORWARD_ENV, raising=False)
+    with pytest.raises(Phase2Locked, match=config.FORWARD_ENV):
+        load_features("forward", "BTCUSDT", "futures")
+    with pytest.raises(Phase2Locked, match=config.FORWARD_ENV):
+        phase2.guard("dev", "forward")

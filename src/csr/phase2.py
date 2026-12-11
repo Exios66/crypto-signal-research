@@ -33,7 +33,14 @@ import polars as pl
 
 from csr import bars as bars_mod
 from csr import runs
-from csr.config import Study, assert_holdout_unlocked, forward_days, is_forward_day
+from csr.config import (
+    Study,
+    assert_forward_unlocked,
+    assert_holdout_unlocked,
+    assert_phase2_frozen,
+    forward_days,
+    is_forward_day,
+)
 from csr.data import load_trades
 from csr.dsr import deflated_sharpe_from_returns
 from csr.evaluate import pred_path
@@ -46,6 +53,19 @@ log = logging.getLogger("csr.phase2")
 MARKET = "futures"
 VARIANT_KEYS = ["symbol", "horizon_s", "quantile", "execution", "exit", "filter"]
 WARMUP_DAYS = 2   # trades read before a segment's first day: quote carry and the activity median
+
+
+class SelectionFrozen(RuntimeError):
+    """The development selection cannot be redone once the holdout test has been run."""
+
+
+def guard(*segments: str) -> None:
+    """Every phase-2 step: prereg-v2 must exist (§8.1), plus the lock of each segment read."""
+    assert_phase2_frozen()
+    if any(s != "dev" for s in segments):
+        assert_holdout_unlocked()
+    if "forward" in segments:
+        assert_forward_unlocked()
 
 
 # ---------------------------------------------------------------- inputs
@@ -72,6 +92,7 @@ def build_inputs(study: Study, p2: dict, segment: str, days: list[dt.date]) -> N
     built day has no limit and never counts as calm. Up to WARMUP_DAYS earlier days are
     read first (never before the study window), then dropped.
     """
+    guard(segment)
     window = p2["filter"]["activity_window_s"]
     first = study.days[0]
     warm = [days[0] - dt.timedelta(days=k) for k in range(WARMUP_DAYS, 0, -1)]
@@ -142,6 +163,7 @@ def run_grid(study: Study, p2: dict, segment: str, variants: list[dict],
              history_segments: tuple[str, ...] = ()) -> pl.DataFrame:
     """Daily results of ``variants`` on ``segment``. Thresholds use the predictions of the
     ``history_segments`` and of earlier days of this segment (never the same day)."""
+    guard(segment, *history_segments)
     model = p2["signal"]["model"]
     ex = p2["execution"]
     rows = []
@@ -315,6 +337,9 @@ def _write(df: pl.DataFrame, path: Path) -> None:
 def search(study: Study, p2: dict, results: Path) -> dict:
     """Development days: every variant, logged against the budget; then the selection."""
     out = results / "phase2"
+    if (out / "holdout_test.json").exists():
+        raise SelectionFrozen("the holdout test has been run: the development selection is final "
+                              f"(remove {out} only to start phase 2 over, and say so)")
     variants = variant_grid(p2)
     daily = run_grid(study, p2, "dev", variants)
     summary = summarize(daily)
@@ -337,10 +362,15 @@ def search(study: Study, p2: dict, results: Path) -> dict:
 
 def holdout(study: Study, p2: dict, results: Path) -> dict:
     """Holdout days: all variants reported; the selected one tested against the baseline."""
-    assert_holdout_unlocked()
+    guard("holdout")
     out = results / "phase2"
     sel = json.loads((out / "selection.json").read_text())
-    daily = run_grid(study, p2, "holdout", variant_grid(p2), history_segments=("dev",))
+    logged = {r["variant"] for r in runs.read_runs(out / "phase2_runs.csv")}
+    grid = variant_grid(p2)
+    if {variant_key(p2, v) for v in grid} != logged or sel["selected_key"] not in logged:
+        raise ValueError("the grid or selection differs from the development variants logged in "
+                         "phase2_runs.csv; rerun nothing on the holdout until that is explained")
+    daily = run_grid(study, p2, "holdout", grid, history_segments=("dev",))
     _write(daily, out / "holdout_daily.csv")
     _write(summarize(daily), out / "holdout_variants.csv")
     test = paired_test(p2, daily, sel)
@@ -353,9 +383,7 @@ def holdout(study: Study, p2: dict, results: Path) -> dict:
 
 def forward(study: Study, p2: dict, results: Path) -> dict:
     """The confirmatory forward window: the selected variant and the baseline only."""
-    from csr.config import assert_forward_unlocked
-
-    assert_forward_unlocked()
+    guard("forward")
     out = results / "phase2"
     sel = json.loads((out / "selection.json").read_text())
     pair = [sel["selected"], sel["baseline"]]

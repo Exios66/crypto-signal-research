@@ -126,13 +126,16 @@ The simulator (`src/csr/execution.py`, `src/csr/phase2.py`) was written and test
 synthetic data only before `prereg-v2`. It settles these points that §2–§6 leave open:
 
 1. **Data guard.** Every phase-2 step refuses real data until tag `prereg-v2` exists, so
-   the plan is frozen before the simulator sees any day, development days included.
+   the plan is frozen before the simulator sees any day, development days included. The
+   check sits in each phase-2 function, not only in the `make` targets. Forward days are
+   locked from 2026-12-06 (or the config's start, if earlier): editing the config cannot
+   unlock one.
 2. **One order or position at a time.** After a passive entry order expires unfilled
    (end of bar `t + 10`), the next entry can be decided on bar `t + 10`. After a position
    closes on bar `x`, the next entry can be decided on bar `x` (as in phase 1).
-3. **End of day.** A passive entry order can fill up to the day's second-to-last bar, so
-   no position is opened and closed on the last bar; every exit is moved to the last bar
-   at the latest and filled there as a taker.
+3. **End of day.** A passive order (entry or `maker_both` exit) can fill up to the day's
+   second-to-last bar, so no position is opened and closed on the last bar; every exit is
+   moved to the last bar at the latest and filled there as a taker.
 4. **Signal exit.** A missing prediction (the ridge has no complete feature row) does not
    end the hold; the cap of 5 × horizon still applies.
 5. **`maker_both` exit with no opposite proxy** (no buyer- or seller-initiated trade yet
@@ -159,6 +162,9 @@ synthetic data only before `prereg-v2`. It settles these points that §2–§6 l
 11. **Paired test.** The bootstrap resamples days independently (seed 20261207). A day
     on which a variant has no row (no threshold yet; not expected on the holdout or the
     forward window) counts as zero P&L for it.
+12. **Selection is final.** Once the holdout test has run, the development search refuses
+    to run again, and the holdout step refuses a grid or selection that differs from the
+    development variants logged in `phase2_runs.csv`.
 
 ## 9. Deviations
 
