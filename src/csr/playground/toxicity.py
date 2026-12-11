@@ -386,6 +386,8 @@ def run(study: Study, symbols: list[str], days: list[dt.date], out: Path, reps: 
         df.write_csv(out / f"{name}.csv", float_precision=5)
     summary["n_variants_logged"] = runs.n_variants(runs_csv, segment="pre_window")
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    from csr.playground.toxicity_figures import all_figures
+    all_figures(out)
     return summary
 
 
@@ -396,7 +398,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--symbols", nargs="+", default=["BTCUSDT", "ETHUSDT"])
     p.add_argument("--out", type=Path, default=RESULTS)
     p.add_argument("--reps", type=int, default=10_000)
+    p.add_argument("--figures-only", action="store_true", help="redraw charts from the CSVs")
     args = p.parse_args(argv)
+    if args.figures_only:
+        from csr.playground.toxicity_figures import all_figures
+        print("\n".join(map(str, all_figures(args.out))))
+        return 0
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s",
                         datefmt="%H:%M:%S")
     s, e = dt.date.fromisoformat(args.start), dt.date.fromisoformat(args.end)
