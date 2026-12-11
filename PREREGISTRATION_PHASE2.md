@@ -108,10 +108,13 @@ the clean confirmation.
 * **Profitable** (stronger, reported separately): the selected strategy's mean daily net
   P&L on the holdout is above zero.
 
-**Confirmatory test, forward window.** The 30 days from 2026-12-06, not yet published
-when this plan was frozen, are scored once with the selected strategy and the baseline,
-under the same rule. The simulator refuses forward days until tag `prereg-v2` exists and
-`CSR_OPEN_FORWARD=1` is set.
+**Confirmatory test, forward window.** The 30 days from 2026-12-06 are scored once with
+the selected strategy and the baseline, under the same rule. The plan was written on
+2026-12-06, before any of these days was published. Some had been published by the time
+it was frozen at `prereg-v2`, but none was read for this study. The data loader refuses
+every day from 2026-12-06 on until tag `prereg-v2` exists and `CSR_OPEN_FORWARD=1` is
+set, and the forward run is the only step that sets it. The
+window is clean because no phase-2 choice can see it, not because it was unpublished.
 
 All 144 variants are reported, on development and holdout days.
 
