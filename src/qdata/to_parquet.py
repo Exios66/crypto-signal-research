@@ -28,6 +28,7 @@ import polars as pl
 from qdata.paths import MARKET_PREFIX, parquet_root, partition_dir, raw_root
 from qdata.schemas import (
     BOOL_COLS,
+    DATETIME_STR_COLS,
     DROP_COLS,
     FLOAT_COLS,
     ID_COL,
@@ -42,9 +43,10 @@ log = logging.getLogger("qdata.to_parquet")
 
 
 def has_header(first_line: bytes) -> bool:
-    """A header row's first field is not an integer (data rows start with an id or time)."""
+    """A header row's first field is a name: it contains a letter. Data rows start with an
+    id, an epoch time or a "YYYY-MM-DD HH:MM:SS" time, none of which does."""
     first = first_line.split(b",", 1)[0].strip().strip(b'"')
-    return not first.lstrip(b"-").isdigit()
+    return any(chr(c).isalpha() for c in first)
 
 
 def read_csv_bytes(data: bytes, market: str, dataset: str) -> pl.DataFrame:
@@ -72,7 +74,10 @@ def normalize(df: pl.DataFrame, dataset: str) -> pl.DataFrame:
     for c in df.columns:
         if c in DROP_COLS:
             continue
-        if c in TIME_COLS:
+        if c in DATETIME_STR_COLS:
+            exprs.append(pl.col(c).str.strip_chars().str.to_datetime(
+                "%Y-%m-%d %H:%M:%S", time_unit="ns", time_zone="UTC").alias("ts"))
+        elif c in TIME_COLS:
             out = "ts" if c == "timestamp" else c
             exprs.append(to_ns_expr(pl.col(c).cast(pl.Int64)).alias(out))
         elif c in INT_COLS:
@@ -116,7 +121,9 @@ def write_partitions(df: pl.DataFrame, dataset: str, market: str, symbol: str,
     """
     ts = TS_COL[dataset]
     out_ds = out_dataset_name(dataset, interval)
-    df = df.unique(subset=[ID_COL[dataset]], keep="first", maintain_order=True).sort(ts)
+    key = ID_COL[dataset]
+    df = df.unique(subset=[key] if isinstance(key, str) else key, keep="first",
+                   maintain_order=True).sort(ts)
     df = df.with_columns(pl.col(ts).dt.date().alias("_date"))
     if only_date is not None:
         stray = df.filter(pl.col("_date") != only_date).height
@@ -188,7 +195,7 @@ def convert(dataset: str | None = None, market: str | None = None, symbol: str |
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--dataset", choices=["aggTrades", "trades", "klines"])
+    p.add_argument("--dataset", choices=["aggTrades", "trades", "klines", "bookDepth"])
     p.add_argument("--market", choices=["spot", "futures"])
     p.add_argument("--symbol")
     p.add_argument("--raw", type=Path, help=f"raw root (default {raw_root()})")

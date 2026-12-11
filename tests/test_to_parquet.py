@@ -31,6 +31,21 @@ def test_header_detection():
     assert has_header(b"open_time,open,high")
     assert not has_header(b"1793491200000,77522.60,77522.70")
     assert not has_header(b"2111555433,2255.65,0.003")
+    assert has_header(b"timestamp,percentage,depth,notional")
+    assert not has_header(b"2026-10-20 00:00:01,-5.00,10053.985,808006890.8795")
+
+
+def test_book_depth_rows():
+    raw = (b"timestamp,percentage,depth,notional\n"
+           b"2026-10-20 00:00:01,-0.20,812.5,66000000.0\n"
+           b"2026-10-20 00:00:01,0.20,640.0,52000000.0\n"
+           b"2026-10-20 00:00:01,0.20,640.0,52000000.0\n"
+           b"2026-10-20 00:00:30,-0.20,800.0,65000000.0\n")
+    df = read_csv_bytes(raw, "futures", "bookDepth")
+    assert df.columns == ["ts", "percentage", "depth", "notional"]
+    assert df.schema["ts"] == pl.Datetime("ns", "UTC")
+    assert df["ts"][0] == dt.datetime(2026, 10, 20, 0, 0, 1, tzinfo=dt.UTC)
+    assert df["percentage"].to_list() == [-0.2, 0.2, 0.2, -0.2]
 
 
 def test_spot_and_futures_same_moment_within_one_second():
@@ -105,3 +120,16 @@ def test_daily_zip_keeps_only_its_own_date(tmp_path):
     base = out / "aggTrades/market=spot/symbol=ETHUSDT"
     assert (base / "date=2026-11-01/part-0.parquet").exists()
     assert not (base / "date=2026-11-02").exists()
+
+
+def test_book_depth_partition_drops_duplicate_snapshot_rows(tmp_path):
+    from qdata.to_parquet import write_partitions
+
+    raw = (b"timestamp,percentage,depth,notional\n"
+           b"2026-10-20 00:00:01,-0.20,812.5,66000000.0\n"
+           b"2026-10-20 00:00:01,0.20,640.0,52000000.0\n"
+           b"2026-10-20 00:00:01,0.20,640.0,52000000.0\n")
+    df = read_csv_bytes(raw, "futures", "bookDepth")
+    out = write_partitions(df, "bookDepth", "futures", "BTCUSDT", tmp_path,
+                           only_date=dt.date(2026, 10, 20))
+    assert len(out) == 1 and pl.read_parquet(out[0]).height == 2

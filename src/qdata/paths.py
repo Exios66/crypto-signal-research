@@ -14,7 +14,7 @@ BASE_URL = "https://data.binance.vision/data"
 #   spot:    /data/spot/{daily|monthly}/{dataset}/{SYMBOL}/...
 #   futures: /data/futures/um/{daily|monthly}/{dataset}/{SYMBOL}/...   (USD-M)
 MARKET_PREFIX = {"spot": "spot", "futures": "futures/um"}
-DATASETS = ("aggTrades", "trades", "klines")
+DATASETS = ("aggTrades", "trades", "klines", "bookDepth")  # bookDepth: USD-M futures only
 FREQS = ("daily", "monthly")
 
 
