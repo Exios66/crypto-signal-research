@@ -7,7 +7,8 @@ export QDATA_ROOT
 
 # Each step reads the previous step's output: never run them in parallel.
 .NOTPARALLEL:
-.PHONY: all setup data spreads features eval search report holdout check test lint clean-derived help
+.PHONY: all setup data spreads features eval search report holdout phase2 phase2-holdout playground-toxicity \
+        phase2-forward check test lint clean-derived help
 
 all: data spreads features eval search report  ## the whole development-day study
 
@@ -39,6 +40,21 @@ report:           ## figures + results/summary.md
 holdout:          ## the single holdout run (requires tag prereg-v1)
 	CSR_OPEN_HOLDOUT=1 $(PY) data --segment holdout
 	CSR_OPEN_HOLDOUT=1 $(PY) holdout
+
+# Phase 2 (PREREGISTRATION_PHASE2.md). Every target is refused until tag prereg-v2 exists.
+phase2:           ## phase 2 on development days: 144 variants, selection, deflated Sharpe
+	$(PY) phase2
+
+phase2-holdout:   ## phase 2 on the holdout: every variant, selected vs baseline (once)
+	CSR_OPEN_HOLDOUT=1 $(PY) phase2-holdout
+
+# Once, after the 30 forward days are published (2027-01-05 or later).
+phase2-forward:   ## the confirmatory forward window (once)
+	CSR_OPEN_HOLDOUT=1 CSR_OPEN_FORWARD=1 $(PY) phase2-forward
+
+# Exploratory, on days before the study window only (results/playground/toxicity/notes.md).
+playground-toxicity: ## adverse selection of passive fills, Sep 6 - Oct 5 2026 (~10 min + download)
+	uv run python -m csr.playground.toxicity --download
 
 check: lint test  ## everything that must pass before a commit
 

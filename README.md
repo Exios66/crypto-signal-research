@@ -65,21 +65,48 @@ make holdout  # the single holdout run; refused unless tag prereg-v1 exists  (ab
 ```
 
 ```bash
-make check    # ruff + 92 tests on synthetic data (about 20 s)
+make check    # ruff + every test on synthetic data
+```
+
+**Phase 2** ([`PREREGISTRATION_PHASE2.md`](PREREGISTRATION_PHASE2.md)) trades the same
+signals with passive orders, signal-based exits and an activity filter. Every phase-2
+target is refused until tag `prereg-v2` exists; results go to `results/phase2/`.
+
+```bash
+make phase2           # quote proxies + 144 variants on development days, selection
+make phase2-holdout   # every variant on the holdout; selected vs the phase-1 baseline (once)
+make phase2-forward   # the 30-day confirmatory window, once it is published (once)
 ```
 
 Raw data and derived tables go to `$QDATA_ROOT` (default `~/quant-data/`), never into
 the repository. `make help` lists every step; each runs on its own
 (`uv run csr <step>`).
 
+## Playground (exploratory)
+
+Side studies on the 30 days *before* the study window, so they can never see a
+development, holdout or forward day; `csr.playground` refuses any later day. They
+do not change the frozen phases; a finding there is a hypothesis for a new
+pre-registered phase.
+
+- [Toxicity of passive fills](results/playground/toxicity/notes.md)
+  (`make playground-toxicity`). A passive fill on the phase-2 trade-through rule
+  starts about 1 bp behind, mostly within the fill second. That is a third of the
+  maker–taker fee gap. A toxicity score predicts the 5 s markout but is worth
+  only about 0.04 bp per fill, and fails beyond 5 s. Book-depth imbalance (±1%) is
+  the one longer-horizon candidate.
+
 ## Repository layout
 
 ```
 PREREGISTRATION.md     hypotheses, metrics, success rule, strategy grid, costs (frozen at prereg-v1)
+PREREGISTRATION_PHASE2.md  phase 2: execution-aware strategies (frozen at prereg-v2)
 configs/study.toml     every setting: window, horizons, features, CV, metrics, search, costs
+configs/phase2.toml    phase-2 grid, execution rules, fees, selection, forward window
 docs/report.md         the research write-up
 docs/methodology.md    implementation and engineering decisions, at audit level
 results/               generated outputs: summary.md, CSV tables, figures/, runs.csv
+results/playground/    exploratory studies outside the window; never feed the phases
 src/qdata/             data layer: verified downloads, Parquet conversion, DuckDB catalog
 src/csr/               the study
   config.py              study config and the holdout lock
@@ -90,11 +117,15 @@ src/csr/               the study
   evaluate.py            walk-forward predictions and IC tables
   backtest.py, costs.py  cost-aware P&L with an accounting identity; spread estimators
   strategy.py, dsr.py    the 60-variant search and the deflated Sharpe ratio
+  quotes.py              phase 2: bid / ask proxies and trade-through prices from trades
+  execution.py           phase 2: passive and taker execution, exits, activity filter
+  phase2.py              phase 2: the 144-variant grid, selection, paired test, forward lock
+  playground/            exploratory studies on days before the window only (toxicity.py)
   robustness.py          volatility-regime cut
   analysis.py            descriptive extras: futures-spot lead-lag, break-even cost, daily activity
   report.py, figures.py  results/summary.md and every chart
   pipeline.py            the command-line steps behind the Makefile
-tests/                 92 tests: leakage, purging, metrics, accounting, DSR, parsing, end to end
+tests/                 leakage, purging, metrics, accounting, DSR, parsing, phase-2 execution, end to end
 ```
 
 ## Data and licence

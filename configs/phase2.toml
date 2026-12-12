@@ -46,6 +46,7 @@ bootstrap_reps = 10000
 seed = 20261207
 
 [forward]
-# Confirmatory window: days not yet published when this plan was frozen.
+# Confirmatory window: written down before these days were published; locked (never read)
+# until prereg-v2 and CSR_OPEN_FORWARD=1. See PREREGISTRATION_PHASE2.md section 6.
 start = "2026-12-06"
 days = 30

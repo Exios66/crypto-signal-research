@@ -9,6 +9,12 @@
     report    figures and results/summary.md
     holdout   the single pre-registered holdout run (features, eval, best strategy, report)
 
+Phase 2 (PREREGISTRATION_PHASE2.md; refused until tag prereg-v2 exists):
+
+    phase2            quote proxies + the 144-variant grid on development days, selection
+    phase2-holdout    every variant on the holdout; the selected one against the baseline
+    phase2-forward    the confirmatory forward window (also needs CSR_OPEN_FORWARD=1)
+
 Every step touches development days only, except ``holdout`` (and ``data --segment
 holdout``), which are refused until the pre-registration is tagged and
 CSR_OPEN_HOLDOUT=1 is set.
@@ -22,8 +28,16 @@ import logging
 import sys
 from pathlib import Path
 
-from csr import analysis, costs, evaluate, robustness, strategy
-from csr.config import REPO_ROOT, Study, assert_holdout_unlocked
+from csr import analysis, costs, evaluate, phase2, robustness, strategy
+from csr.config import (
+    REPO_ROOT,
+    Study,
+    assert_forward_unlocked,
+    assert_holdout_unlocked,
+    assert_phase2_frozen,
+    forward_days,
+    load_phase2,
+)
 from csr.features.build import build_features
 from qdata import catalog, download, to_parquet
 
@@ -39,6 +53,9 @@ def segment_days(study: Study, segment: str) -> list[dt.date]:
     if segment == "dev":
         return study.dev_days
     assert_holdout_unlocked()
+    if segment == "forward":
+        assert_forward_unlocked()
+        return forward_days(load_phase2())
     return study.holdout_days
 
 
@@ -55,6 +72,13 @@ def cmd_data(study: Study, args: argparse.Namespace) -> None:
     if problems:
         raise DataIncomplete("\n".join(problems))
     to_parquet.convert()
+    if args.segment == "forward":  # reported apart: the phase-1 data report stays as published
+        out = args.results / "phase2"
+        out.mkdir(parents=True, exist_ok=True)
+        catalog.write_report(catalog.connect(), out / "forward_data_quality.md", set(days))
+        analysis.daily_activity(days).write_csv(out / "forward_daily_activity.csv",
+                                                float_precision=2)
+        return
     reported = study.dev_days if args.segment == "dev" else study.days
     catalog.write_report(catalog.connect(), args.results / "data_quality.md", set(reported))
     analysis.daily_activity(reported).write_csv(args.results / "daily_activity.csv",
@@ -100,15 +124,47 @@ def cmd_holdout(study: Study, args: argparse.Namespace) -> None:
     report.build(study, args.results)
 
 
+def cmd_phase2(study: Study, args: argparse.Namespace) -> None:
+    assert_phase2_frozen()
+    p2 = load_phase2()
+    phase2.build_inputs(study, p2, "dev", study.dev_days)
+    phase2.search(study, p2, args.results)
+    phase2.write_summary(args.results)
+
+
+def cmd_phase2_holdout(study: Study, args: argparse.Namespace) -> None:
+    assert_phase2_frozen()
+    assert_holdout_unlocked()
+    p2 = load_phase2()
+    phase2.build_inputs(study, p2, "holdout", study.holdout_days)
+    phase2.holdout(study, p2, args.results)
+    phase2.write_summary(args.results)
+
+
+def cmd_phase2_forward(study: Study, args: argparse.Namespace) -> None:
+    assert_forward_unlocked()
+    assert_holdout_unlocked()
+    p2 = load_phase2()
+    days = forward_days(p2)
+    cmd_data(study, argparse.Namespace(segment="forward", results=args.results))
+    build_features(study, "forward", days)
+    evaluate.run(study, "forward", args.results / "phase2")
+    phase2.build_inputs(study, p2, "forward", days)
+    phase2.forward(study, p2, args.results)
+    phase2.write_summary(args.results)
+
+
 STEPS = {"data": cmd_data, "spreads": cmd_spreads, "features": cmd_features, "eval": cmd_eval,
-         "search": cmd_search, "report": cmd_report, "holdout": cmd_holdout}
+         "search": cmd_search, "report": cmd_report, "holdout": cmd_holdout,
+         "phase2": cmd_phase2, "phase2-holdout": cmd_phase2_holdout,
+         "phase2-forward": cmd_phase2_forward}
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("step", choices=list(STEPS))
     p.add_argument("--config", type=Path, help="study TOML (default configs/study.toml)")
-    p.add_argument("--segment", choices=["dev", "holdout"], default="dev",
+    p.add_argument("--segment", choices=["dev", "holdout", "forward"], default="dev",
                    help="days for the data step (default dev)")
     p.add_argument("--results", type=Path, default=RESULTS, help="results folder (default results/)")
     args = p.parse_args(argv)
