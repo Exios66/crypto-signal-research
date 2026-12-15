@@ -379,14 +379,27 @@ def _lock(out: Path, sel: dict, step: str) -> None:
                                indent=2) + "\n")
 
 
+def assert_open(results: Path, step: str) -> None:
+    """Refuse a step that may no longer run, before anything is rebuilt or written.
+
+    ``search`` refuses once holdout or forward evaluation has started; ``holdout`` and
+    ``forward`` each run once.
+    """
+    out = results / "phase2"
+    if step == "search":
+        seen = [f for f in _EVALUATED if (out / f).exists()]
+        if seen:
+            raise SelectionFrozen(f"holdout or forward evaluation has started ({', '.join(seen)}): "
+                                  f"the development selection is final (remove {out} only to "
+                                  "start phase 2 over, and say so)")
+    elif (out / f"{step}_test.json").exists():
+        raise SelectionFrozen(f"the phase-2 {step} test has run; it runs once")
+
+
 def search(study: Study, p2: dict, results: Path) -> dict:
     """Development days: every variant, logged against the budget; then the selection."""
     out = results / "phase2"
-    seen = [f for f in _EVALUATED if (out / f).exists()]
-    if seen:
-        raise SelectionFrozen(f"holdout or forward evaluation has started ({', '.join(seen)}): the "
-                              f"development selection is final (remove {out} only to start "
-                              "phase 2 over, and say so)")
+    assert_open(results, "search")
     variants = variant_grid(p2)
     daily = run_grid(study, p2, "dev", variants)
     summary = summarize(daily)
@@ -411,8 +424,7 @@ def holdout(study: Study, p2: dict, results: Path) -> dict:
     """Holdout days: all variants reported; the selected one tested against the baseline."""
     guard("holdout")
     out = results / "phase2"
-    if (out / "holdout_test.json").exists():
-        raise SelectionFrozen("the phase-2 holdout test has run; it runs once")
+    assert_open(results, "holdout")
     sel = json.loads((out / "selection.json").read_text())
     _check_selection(p2, out, sel)
     _lock(out, sel, "holdout")
@@ -432,8 +444,7 @@ def forward(study: Study, p2: dict, results: Path) -> dict:
     """The confirmatory forward window: the selected variant and the baseline only."""
     guard("forward")
     out = results / "phase2"
-    if (out / "forward_test.json").exists():
-        raise SelectionFrozen("the forward test has run; it runs once")
+    assert_open(results, "forward")
     sel = json.loads((out / "selection.json").read_text())
     _check_selection(p2, out, sel)
     _lock(out, sel, "forward")

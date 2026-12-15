@@ -177,6 +177,7 @@ def assert_phase2_frozen() -> None:
     if changed:
         log.warning("configs/phase2.toml sections changed since %s: %s; list them under "
                     "Deviations in PREREGISTRATION_PHASE2.md", PREREG2_TAG, changed)
+    _check_study_config(Phase2Locked)
 
 
 def assert_forward_unlocked() -> None:
@@ -194,12 +195,18 @@ def assert_holdout_unlocked() -> None:
         )
     if not prereg_tag_exists():
         raise HoldoutLocked(f"git tag {PREREG_TAG} not found: freeze the pre-registration first.")
+    _check_study_config(HoldoutLocked)
+
+
+def _check_study_config(error: type[Exception]) -> None:
+    """configs/study.toml against prereg-v1: the window must match; other changes are logged
+    as deviations. Phase 2 trades phase 1's predictions, so it applies the same rule."""
     frozen = tagged_config()
     if frozen is not None:
         with open(DEFAULT_CONFIG, "rb") as f:
             current = tomllib.load(f)
         if frozen["window"] != current["window"]:
-            raise HoldoutLocked("configs/study.toml [window] differs from the prereg-v1 version.")
+            raise error("configs/study.toml [window] differs from the prereg-v1 version.")
         changed = sorted(k for k in set(frozen) | set(current) if frozen.get(k) != current.get(k))
         if changed:
             log.warning("configs/study.toml sections changed since %s: %s; list them under "
