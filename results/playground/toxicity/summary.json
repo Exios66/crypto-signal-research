@@ -1,0 +1,24 @@
+{
+  "days": [
+    "2026-09-06",
+    "2026-10-05"
+  ],
+  "warmup_day": "2026-09-06",
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT"
+  ],
+  "horizons_s": [
+    0,
+    5,
+    30,
+    60,
+    300
+  ],
+  "maker_fee_bps": 2.0,
+  "BTCUSDT_fills": 613347,
+  "BTCUSDT_fills_per_day": 21149.896551724138,
+  "ETHUSDT_fills": 852077,
+  "ETHUSDT_fills_per_day": 29381.96551724138,
+  "n_variants_logged": 144
+}

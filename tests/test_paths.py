@@ -39,3 +39,10 @@ def test_klines_need_interval():
 def test_partition_dir(tmp_path):
     p = partition_dir("aggTrades", "spot", "BTCUSDT", dt.date(2026, 11, 1), tmp_path)
     assert p == tmp_path / "aggTrades" / "market=spot" / "symbol=BTCUSDT" / "date=2026-11-01"
+
+
+def test_book_depth_is_futures_only():
+    with pytest.raises(ValueError, match="futures only"):
+        FileSpec("spot", "bookDepth", "BTCUSDT", "2026-11-01")
+    assert FileSpec("futures", "bookDepth", "BTCUSDT", "2026-11-01").url.endswith(
+        "/futures/um/daily/bookDepth/BTCUSDT/BTCUSDT-bookDepth-2026-11-01.zip")

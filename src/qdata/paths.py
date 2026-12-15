@@ -14,7 +14,7 @@ BASE_URL = "https://data.binance.vision/data"
 #   spot:    /data/spot/{daily|monthly}/{dataset}/{SYMBOL}/...
 #   futures: /data/futures/um/{daily|monthly}/{dataset}/{SYMBOL}/...   (USD-M)
 MARKET_PREFIX = {"spot": "spot", "futures": "futures/um"}
-DATASETS = ("aggTrades", "trades", "klines")
+DATASETS = ("aggTrades", "trades", "klines", "bookDepth")  # bookDepth: USD-M futures only
 FREQS = ("daily", "monthly")
 
 
@@ -53,6 +53,8 @@ class FileSpec:
             raise ValueError(f"dataset must be one of {DATASETS}, got {self.dataset!r}")
         if self.freq not in FREQS:
             raise ValueError(f"freq must be one of {FREQS}, got {self.freq!r}")
+        if self.dataset == "bookDepth" and self.market != "futures":
+            raise ValueError("bookDepth exists for USD-M futures only")
         if (self.dataset == "klines") != (self.interval is not None):
             raise ValueError("klines need an interval (e.g. '1m'); other datasets take none")
 
