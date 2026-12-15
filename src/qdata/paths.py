@@ -53,6 +53,8 @@ class FileSpec:
             raise ValueError(f"dataset must be one of {DATASETS}, got {self.dataset!r}")
         if self.freq not in FREQS:
             raise ValueError(f"freq must be one of {FREQS}, got {self.freq!r}")
+        if self.dataset == "bookDepth" and self.market != "futures":
+            raise ValueError("bookDepth exists for USD-M futures only")
         if (self.dataset == "klines") != (self.interval is not None):
             raise ValueError("klines need an interval (e.g. '1m'); other datasets take none")
 
