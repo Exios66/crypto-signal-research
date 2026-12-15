@@ -272,3 +272,41 @@ def test_unreadable_tagged_config_refuses_phase2(monkeypatch):
     monkeypatch.setattr(config, "tagged_config", lambda *a, **k: None)
     with pytest.raises(Phase2Locked, match="cannot be read"):
         config.assert_phase2_frozen()
+
+
+def test_phase2_applies_the_phase1_window_freeze(monkeypatch):
+    """Phase 2 trades phase 1's predictions: a changed study.toml window refuses it."""
+    import tomllib
+    with open(config.DEFAULT_CONFIG, "rb") as f:
+        study_cfg = tomllib.load(f)
+    moved = {**study_cfg, "window": {**study_cfg["window"], "start": "2020-01-01"}}
+    monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: True)
+    monkeypatch.setattr(config, "tagged_config", lambda repo=None, tag=None, path="configs/study.toml":
+                        config.load_phase2() if path.endswith("phase2.toml") else moved)
+    with pytest.raises(Phase2Locked, match=r"\[window\] differs"):
+        config.assert_phase2_frozen()
+    monkeypatch.setattr(config, "tagged_config", lambda repo=None, tag=None, path="configs/study.toml":
+                        config.load_phase2() if path.endswith("phase2.toml") else study_cfg)
+    config.assert_phase2_frozen()
+
+
+@pytest.mark.parametrize(("step", "cmd", "done"), [
+    ("search", "cmd_phase2", "selection.lock"),
+    ("holdout", "cmd_phase2_holdout", "holdout_test.json"),
+    ("forward", "cmd_phase2_forward", "forward_test.json"),
+])
+def test_closed_steps_refuse_before_rebuilding_anything(monkeypatch, tmp_path, step, cmd, done):
+    import csr.pipeline as pipeline
+    unlock(monkeypatch)
+    monkeypatch.setenv(config.FORWARD_ENV, "1")
+    (tmp_path / "phase2").mkdir()
+    (tmp_path / "phase2" / done).write_text("{}")
+
+    def rebuilt(*a, **k):
+        raise AssertionError("inputs rebuilt after the step closed")
+    for name in ("cmd_data", "build_features"):
+        monkeypatch.setattr(pipeline, name, rebuilt)
+    monkeypatch.setattr(pipeline.evaluate, "run", rebuilt)
+    monkeypatch.setattr(pipeline.phase2, "build_inputs", rebuilt)
+    with pytest.raises(phase2.SelectionFrozen):
+        getattr(pipeline, cmd)(None, Namespace(segment=step, results=tmp_path))
