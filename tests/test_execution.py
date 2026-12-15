@@ -162,13 +162,27 @@ def test_flat_at_day_end_and_no_stale_entries(execution, exit_):
     if day.target is not None:
         assert run_backtest(b.last, day.target, 0.0).units[-1] == 0.0
         entries = np.flatnonzero((day.target != 0) & (np.diff(day.target, prepend=0) != 0))
-        signal_bars = entries                     # taker: filled on the signal bar
-    else:
+        assert not b.stale[entries].any()         # taker: filled on the signal bar
+    else:   # passive: the signal bar precedes the fill; see the test below
         assert sum(f.units for f in day.fills) == pytest.approx(0.0, abs=1e-15)
         assert all(f.bar <= b.n - 1 for f in day.fills)
         assert all(f.bar <= b.n - 2 for f in day.fills[::2])        # entries
-        signal_bars = np.array([], int)           # passive: signal bar precedes the fill
-    assert not b.stale[signal_bars].any()
+
+
+@pytest.mark.parametrize("execution", ["taker", "maker_entry", "maker_both"])
+@pytest.mark.parametrize("exit_", ["fixed", "signal"])
+def test_stale_signal_bar_opens_nothing(execution, exit_):
+    n = 40
+    pred = np.zeros(n)
+    pred[5] = 1.0                      # the only signal
+    min_sell = np.full(n, NAN)
+    min_sell[6] = 99.0                 # a resting bid would fill on the next bar
+    fresh = book_from(n, pred=pred, min_sell=min_sell)
+    stale = np.zeros(n, bool)
+    stale[5] = True
+    rule = Rule(execution, exit_, "none", 5)
+    assert simulate_day(fresh, rule, 0.5).n_trades > 0
+    assert simulate_day(book_from(n, pred=pred, min_sell=min_sell, stale=stale), rule, 0.5).n_trades == 0
 
 
 def test_passive_order_cannot_open_on_last_bar():

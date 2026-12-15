@@ -148,7 +148,8 @@ synthetic data only before `prereg-v2`. It settles these points that §2–§6 l
    end the hold; the cap of 5 × horizon still applies. An entry signal on the day's last
    bar opens nothing under a signal exit.
 5. **`maker_both` exit with no opposite proxy** (no buyer- or seller-initiated trade yet
-   that day or the day before): the position is closed with a taker fill on the decision bar.
+   since the start of the build, which reads two days before the segment's first day; the
+   proxies carry across midnight): the position is closed with a taker fill on the decision bar.
 6. **Taker variants** are priced by the phase-1 accounting itself: two same-side holds
    that meet form one continuous position with no trade between them, and trades are
    counted as phase 1 counts them. The taker / fixed / none variant therefore reproduces
