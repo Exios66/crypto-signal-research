@@ -24,7 +24,8 @@ def _styles(df: pl.DataFrame) -> dict[str, tuple[str, str, str]]:
     if len(syms) > len(SLOTS):
         raise ValueError(f"{len(syms)} symbols: these charts show at most {len(SLOTS)}; "
                          "run the study per group of symbols")
-    out, free = {}, [s for s in SLOTS if s not in [v[:2] for v in KNOWN.values()]]
+    taken = [KNOWN[s][:2] for s in syms if s in KNOWN]
+    out, free = {}, [s for s in SLOTS if s not in taken]
     for sym in syms:
         out[sym] = KNOWN.get(sym) or (*free.pop(0), sym.removesuffix("USDT") + " perp")
     return out

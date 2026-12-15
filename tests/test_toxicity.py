@@ -210,3 +210,13 @@ def test_short_range_writes_indicator_tables_only(tmp_path, monkeypatch):
     tox.run(Study.load(), ["BTCUSDT"], [D0 + dt.timedelta(days=i) for i in range(3)], out, reps=20)
     assert (out / "indicator_ic.csv").exists() and not (out / "skip_rule.csv").exists()
     assert (out / "figures" / "ic_forest.png").exists()
+
+
+def test_figure_styles_give_every_symbol_its_own_slot():
+    from csr.playground.toxicity_figures import KNOWN, SLOTS, _styles
+    two_new = _styles(pl.DataFrame({"symbol": ["SOLUSDT", "XRPUSDT"]}))
+    assert len({v[:2] for v in two_new.values()}) == 2
+    mixed = _styles(pl.DataFrame({"symbol": ["ETHUSDT", "SOLUSDT", "XRPUSDT"]}))
+    assert mixed["ETHUSDT"] == KNOWN["ETHUSDT"] and len({v[:2] for v in mixed.values()}) == 3
+    with pytest.raises(ValueError, match="at most"):
+        _styles(pl.DataFrame({"symbol": [f"S{i}USDT" for i in range(len(SLOTS) + 1)]}))
