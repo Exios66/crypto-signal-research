@@ -80,6 +80,7 @@ UNSIGNED = ["vpin", "intensity_10s", "rv_60s", "spread_ticks"]
 INDICATORS = SIGNED + UNSIGNED
 MAKER_FEE_BPS = 2.0          # Binance USD-M VIP 0 maker fee, configs/phase2.toml
 VPIN_BUCKETS = 50
+DEPTH_MAX_AGE = dt.timedelta(minutes=2)
 RESULTS = REPO_ROOT / "results" / "playground" / "toxicity"
 
 
@@ -125,6 +126,7 @@ def second_table(study: Study, symbol: str, days: list[dt.date],
     assert_pre_window(days, study)
     parts, daily = [], []
     bid = ask = prev_ts = prev_px = None
+    prev_thr = float("nan")              # 99.9% trade size of the previous day
     for d in days:
         tr = load_trades(MARKET, symbol, [d], study, root)
         start = dt.datetime.combine(d, dt.time(), dt.UTC)
@@ -138,11 +140,15 @@ def second_table(study: Study, symbol: str, days: list[dt.date],
         thr = float(tr["quantity"].quantile(0.999)) if tr.height else float("nan")
         steps = tr["price"].unique().sort().diff().drop_nulls()
         steps = steps.filter(steps > 1e-12)
-        large = (tr.filter(pl.col("quantity") >= thr)
+        # Large = at least the *previous* day's 99.9% size, so a later trade of the same day
+        # cannot change which earlier trades count. Null on the first (warm-up) day.
+        large = (tr.filter(pl.col("quantity") >= prev_thr)
                  .group_by(pl.col("ts").dt.truncate("1s").alias("ts"))
                  .agg(pl.col("side").cast(pl.Float64).sum().alias("large")))
         sec = b.join(q, on="ts").join(large, on="ts", how="left").with_columns(
-            pl.col("large").fill_null(0.0), pl.lit(d).alias("date"))
+            (pl.col("large").fill_null(0.0) if math.isfinite(prev_thr)
+             else pl.lit(None, pl.Float64)).alias("large"), pl.lit(d).alias("date"))
+        prev_thr = thr
         daily.append({"date": d, "vol_day": float(b["volume"].sum()), "large_thr": thr,
                       "tick": float(steps.min()) if steps.len() else float("nan"),
                       "med_count_10s": float(b["n_trades"].rolling_sum(10, min_samples=1).median())})
@@ -155,9 +161,6 @@ def second_table(study: Study, symbol: str, days: list[dt.date],
     df = df.join(prev, on="date", how="left")
     lr = pl.col("last").log()
     r1 = lr.diff().fill_null(0.0)
-    def roll(c, w):
-        return pl.col(c).rolling_sum(w, min_samples=1)
-
     df = df.with_columns(
         *[flow_expr(w) for w in (5, 30, 60)],
         (lr - lr.shift(10)).alias("ret_10s"),
@@ -170,8 +173,10 @@ def second_table(study: Study, symbol: str, days: list[dt.date],
     )
     df = df.with_columns(pl.Series("vpin", vpin(df)))
     depth = _depth_table(symbol, days, root)
-    if depth is not None:  # snapshot stamped T is used from the bar starting at T on
-        df = df.sort("ts").join_asof(depth, on="ts", strategy="backward")
+    if depth is not None:
+        # Snapshot stamped T is used from the bar starting at T on, for at most DEPTH_MAX_AGE
+        # (snapshots come every 30 s): a missing file or a gap leaves depth null, not stale.
+        df = df.sort("ts").join_asof(depth, on="ts", strategy="backward", tolerance=DEPTH_MAX_AGE)
     else:
         df = df.with_columns(pl.lit(None, pl.Float64).alias("depth_imb_02"),
                              pl.lit(None, pl.Float64).alias("depth_imb_1"))
@@ -280,6 +285,14 @@ def _design(ev: pl.DataFrame, cols: list[str]) -> np.ndarray:
 MODELS = {"ridge_raw": None, "ridge_winsor": 0.5}   # name -> winsorizing percentile
 
 
+def training_rows(label_end_ns: np.ndarray, y: np.ndarray, test_day: dt.date) -> np.ndarray:
+    """Fills usable to fit a model for ``test_day``: the label (markout) has ended before
+    the test day starts, so a fill late on the previous day whose markout reads the test
+    day's prices is left out."""
+    start = np.datetime64(test_day, "ns").astype(np.int64)
+    return np.flatnonzero((label_end_ns < start) & np.isfinite(y))
+
+
 def walk_forward_score(ev: pl.DataFrame, h: int, min_train_days: int = 5, alpha: float = 1.0,
                        max_train_rows: int = 400_000, seed: int = 0,
                        winsor: float | None = None) -> pl.DataFrame:
@@ -290,9 +303,9 @@ def walk_forward_score(ev: pl.DataFrame, h: int, min_train_days: int = 5, alpha:
     rows' ``winsor`` and ``100 - winsor`` percentiles; the test day is clipped with the
     training bounds. Without it, fat tails (markouts of +-100 bp, spreads of 1000 ticks)
     drive the least-squares fit."""
-    cols = [c for c in INDICATORS if ev[c].is_finite().any()]
-    y_all = -ev[f"m_{h}s"].to_numpy()
-    X_all = _design(ev, cols)
+    y_all = -ev[f"m_{h}s"].to_numpy().astype(float)
+    X_all = _design(ev, INDICATORS)
+    label_end = ev["ts"].dt.epoch("ns").to_numpy() + h * 1_000_000_000
     days = sorted(ev["date"].unique().to_list())
     date = ev["date"].to_numpy()
     rng = np.random.default_rng(seed)
@@ -300,12 +313,15 @@ def walk_forward_score(ev: pl.DataFrame, h: int, min_train_days: int = 5, alpha:
     for i, d in enumerate(days):
         if i < min_train_days:
             continue
-        tr = np.flatnonzero((date < np.datetime64(d)) & np.isfinite(y_all)
-                            & np.isfinite(X_all).all(axis=1))
+        cand = training_rows(label_end, y_all, d)
+        cols = [j for j in range(len(INDICATORS)) if np.isfinite(X_all[cand, j]).any()]
+        tr = cand[np.isfinite(X_all[np.ix_(cand, cols)]).all(axis=1)] if cols else cand[:0]
+        if tr.size == 0:
+            continue
         if tr.size > max_train_rows:
             tr = np.sort(rng.choice(tr, max_train_rows, replace=False))
         te = np.flatnonzero(date == np.datetime64(d))
-        X, Xt, y = X_all[tr], X_all[te], y_all[tr]
+        X, Xt, y = X_all[np.ix_(tr, cols)], X_all[np.ix_(te, cols)], y_all[tr]
         if winsor is not None:
             lo, hi = np.percentile(X, [winsor, 100 - winsor], axis=0)
             X, Xt = np.clip(X, lo, hi), np.clip(Xt, lo, hi)
@@ -437,8 +453,12 @@ def run(study: Study, symbols: list[str], days: list[dt.date], out: Path, reps: 
                               "mean_ic": sic["mean_ic"], "n_days": r["test_days"]}, runs_csv)
         log.info("%s: %d fills", sym, ev.height)
     tables = {"indicator_ic": pl.concat(ics), "decile_markouts": pl.concat(deciles),
-              "score_calibration": pl.concat(calib), "skip_rule": pl.concat(skips),
-              "markout_profile": pl.concat(profiles), "score_ic": pl.DataFrame(score_ics)}
+              "markout_profile": pl.concat(profiles)}
+    if calib:   # no score tables when no day has enough earlier days to train on
+        tables |= {"score_calibration": pl.concat(calib), "skip_rule": pl.concat(skips),
+                   "score_ic": pl.DataFrame(score_ics)}
+    else:
+        log.warning("no test day has %d earlier days to train on: indicator tables only", 5)
     for name, df in tables.items():
         df.write_csv(out / f"{name}.csv", float_precision=5)
     summary["n_variants_logged"] = runs.n_variants(runs_csv, segment="pre_window")

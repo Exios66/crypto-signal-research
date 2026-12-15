@@ -114,6 +114,9 @@ def test_indicators_have_no_look_ahead(tmp_path, monkeypatch):
     d2 = tr.filter(pl.col("ts").dt.date() == days[1])
     d2 = d2.with_columns(pl.when(pl.col("ts") >= cut).then(pl.col("price") * 1.01)
                          .otherwise(pl.col("price")).alias("price"),
+                         # bigger trades later must not change which earlier trades are "large"
+                         pl.when(pl.col("ts") >= cut).then(pl.col("quantity") * 100)
+                         .otherwise(pl.col("quantity")).alias("quantity"),
                          pl.when(pl.col("ts") >= cut).then(-pl.col("side")).otherwise(pl.col("side"))
                          .alias("side"))
     d2.write_parquet(partition_dir("aggTrades", "futures", "BTCUSDT", days[1]) / "part-0.parquet")
@@ -172,3 +175,38 @@ def test_flow_is_bounded_and_zero_after_quiet_spell():
     assert f[:4] == [1.0, 1.0, 1.0, 1.0]
     assert f[-5:] == [0.0] * 5                      # window empty: exactly 0, not residual/residual
     assert all(-1.0 <= v <= 1.0 for v in f)
+
+
+def test_large_trades_use_the_previous_day_threshold(tmp_path, monkeypatch):
+    _write_days(tmp_path, monkeypatch, 2)
+    sec = tox.second_table(Study.load(), "BTCUSDT", [D0, D0 + dt.timedelta(days=1)])
+    assert sec.filter(pl.col("date") == D0)["large_30s"].null_count() == 86_400   # warm-up day
+    assert sec.filter(pl.col("date") != D0)["large_30s"].null_count() == 0
+
+
+def test_stale_depth_snapshot_expires(tmp_path, monkeypatch):
+    _write_days(tmp_path, monkeypatch, 2)
+    d1 = D0 + dt.timedelta(days=1)
+    (partition_dir("bookDepth", "futures", "BTCUSDT", d1) / "part-0.parquet").unlink()
+    sec = tox.second_table(Study.load(), "BTCUSDT", [D0, d1])
+    day2 = sec.filter(pl.col("date") == d1)
+    # the previous day's last snapshot (23:59:30) carries only up to its 2-minute age limit
+    assert day2["depth_imb_1"].null_count() == 86_400 - 91       # 00:00:00 .. 00:01:30 inclusive
+    assert sec.filter(pl.col("date") == D0)["depth_imb_1"].null_count() == 0
+
+
+def test_training_labels_end_before_the_test_day():
+    d = D0 + dt.timedelta(days=1)
+    t = [dt.datetime(2026, 9, 6, 23, 59, 50, tzinfo=dt.UTC), dt.datetime(2026, 9, 6, 23, 59, 58,
+                                                                        tzinfo=dt.UTC)]
+    ns = pl.Series(t).dt.epoch("ns").to_numpy()
+    rows = tox.training_rows(ns + 5 * 10**9, np.array([1.0, 1.0]), d)
+    assert rows.tolist() == [0]        # the 23:59:58 fill's 5 s markout reads the test day
+
+
+def test_short_range_writes_indicator_tables_only(tmp_path, monkeypatch):
+    _write_days(tmp_path, monkeypatch, 3)
+    out = tmp_path / "res"
+    tox.run(Study.load(), ["BTCUSDT"], [D0 + dt.timedelta(days=i) for i in range(3)], out, reps=20)
+    assert (out / "indicator_ic.csv").exists() and not (out / "skip_rule.csv").exists()
+    assert (out / "figures" / "ic_forest.png").exists()

@@ -1,6 +1,8 @@
 """Charts for the toxicity playground, in the style of :mod:`csr.figures` (same palette,
-white surface and data credit). Two series throughout: BTC in categorical slot 1 (blue),
-ETH in slot 2 (orange); each chart names them in a legend."""
+white surface and data credit). One series per symbol in the tables: BTC in categorical
+slot 1 (blue), ETH in slot 2 (orange), any other symbol in the next free slot (aqua). These
+charts overlap series, so the palette's all-pairs cap of three applies; each chart names
+its series in a legend."""
 
 from __future__ import annotations
 
@@ -9,10 +11,28 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from csr.figures import BLUE, INK_2, ORANGE, _finish, plt
+from csr.figures import AQUA, BLUE, INK_2, ORANGE, _finish, plt
 
-SYMBOLS = {"BTCUSDT": (BLUE, "o", "BTC perp"), "ETHUSDT": (ORANGE, "s", "ETH perp")}
+KNOWN = {"BTCUSDT": (BLUE, "o", "BTC perp"), "ETHUSDT": (ORANGE, "s", "ETH perp")}
+SLOTS = [(BLUE, "o"), (ORANGE, "s"), (AQUA, "D")]
 HORIZONS = [5, 30, 60, 300]
+
+
+def _styles(df: pl.DataFrame) -> dict[str, tuple[str, str, str]]:
+    """Colour, marker and label per symbol present in ``df``; known symbols keep theirs."""
+    syms = sorted(df["symbol"].unique().to_list(), key=lambda s: (s not in KNOWN, s))
+    if len(syms) > len(SLOTS):
+        raise ValueError(f"{len(syms)} symbols: these charts show at most {len(SLOTS)}; "
+                         "run the study per group of symbols")
+    out, free = {}, [s for s in SLOTS if s not in [v[:2] for v in KNOWN.values()]]
+    for sym in syms:
+        out[sym] = KNOWN.get(sym) or (*free.pop(0), sym.removesuffix("USDT") + " perp")
+    return out
+
+
+def _offset(k: int, n: int, width: float) -> float:
+    """Spread n series around a category: k = 0 at +width/2 ... k = n - 1 at -width/2."""
+    return 0.0 if n == 1 else width / 2 - width * k / (n - 1)
 
 
 def ic_forest(ic: pl.DataFrame, out: Path) -> Path:
@@ -23,10 +43,11 @@ def ic_forest(ic: pl.DataFrame, out: Path) -> Path:
     fig, axes = plt.subplots(1, 4, figsize=(12.5, 4.6), sharey=True, sharex=True,
                              layout="constrained")
     for ax, h in zip(axes, HORIZONS, strict=True):
-        for k, (sym, (color, marker, name)) in enumerate(SYMBOLS.items()):
+        styles = _styles(ic)
+        for k, (sym, (color, marker, name)) in enumerate(styles.items()):
             g = ic.filter((pl.col("symbol") == sym) & (pl.col("horizon_s") == h))
             for r in g.iter_rows(named=True):
-                y = order.index(r["indicator"]) + (0.15 if k == 0 else -0.15)
+                y = order.index(r["indicator"]) + _offset(k, len(styles), 0.3)
                 ax.hlines(y, r["ic_lo"], r["ic_hi"], color=color, lw=1.6)
                 ax.scatter(r["mean_ic"], y, color=color, marker=marker, s=26, zorder=3,
                            edgecolor="white", linewidth=0.8,
@@ -54,7 +75,7 @@ def calibration(cal: pl.DataFrame, out: Path, model: str = "ridge_winsor") -> Pa
         lo = min(g["predicted_adverse_bps"].min(), g["realized_adverse_bps"].min())
         hi = max(g["predicted_adverse_bps"].max(), g["realized_adverse_bps"].max())
         ax.plot([lo, hi], [lo, hi], color=INK_2, lw=0.8, ls="--")
-        for sym, (color, marker, name) in SYMBOLS.items():
+        for sym, (color, marker, name) in _styles(cal).items():
             s = g.filter(pl.col("symbol") == sym).sort("decile")
             ax.plot(s["predicted_adverse_bps"], s["realized_adverse_bps"], color=color, lw=2,
                     marker=marker, markersize=5, markeredgecolor="white", label=name)
@@ -71,11 +92,12 @@ def skip_gain(sk: pl.DataFrame, out: Path, model: str = "ridge_winsor") -> Path:
     (bp per posted fill, 95% day-bootstrap). Zero = the score picks fills no better than chance."""
     fig, axes = plt.subplots(1, 4, figsize=(12.5, 3.2), sharey=False, layout="constrained")
     for ax, h in zip(axes, HORIZONS, strict=True):
-        for k, (sym, (color, marker, name)) in enumerate(SYMBOLS.items()):
+        styles = _styles(sk)
+        for k, (sym, (color, marker, name)) in enumerate(styles.items()):
             g = sk.filter((pl.col("symbol") == sym) & (pl.col("horizon_s") == h)
                           & (pl.col("model") == model)) \
                 .sort("skip_above_quantile")
-            x = np.arange(g.height) + (-0.1 if k == 0 else 0.1)
+            x = np.arange(g.height) - _offset(k, len(styles), 0.2)
             ax.vlines(x, g["selection_ci_lo"], g["selection_ci_hi"], color=color, lw=1.6)
             ax.scatter(x, g["selection_gain_bps"], color=color, marker=marker, s=26,
                        zorder=3, edgecolor="white", linewidth=0.8, label=name)
@@ -91,8 +113,7 @@ def skip_gain(sk: pl.DataFrame, out: Path, model: str = "ridge_winsor") -> Path:
 
 def all_figures(res: Path) -> list[Path]:
     fig_dir = res / "figures"
-    return [
-        ic_forest(pl.read_csv(res / "indicator_ic.csv"), fig_dir / "ic_forest.png"),
-        calibration(pl.read_csv(res / "score_calibration.csv"), fig_dir / "calibration.png"),
-        skip_gain(pl.read_csv(res / "skip_rule.csv"), fig_dir / "skip_gain.png"),
-    ]
+    charts = [(ic_forest, "indicator_ic", "ic_forest"), (calibration, "score_calibration", "calibration"),
+              (skip_gain, "skip_rule", "skip_gain")]
+    return [draw(pl.read_csv(res / f"{table}.csv"), fig_dir / f"{name}.png")
+            for draw, table, name in charts if (res / f"{table}.csv").exists()]
