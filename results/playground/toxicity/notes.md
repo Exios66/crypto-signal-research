@@ -34,8 +34,8 @@ before the fill?
 - **Evaluation.**
   - Daily Spearman IC with a day-bootstrap 95% interval.
   - Markout means by within-day decile.
-  - A walk-forward ridge score: refit before each day on earlier days only, 5 training
-    days minimum, so 24 test days.
+  - A walk-forward ridge score: refit before each day on fills whose markout ended
+    before that day began, 5 training days minimum, so 24 test days.
   - A skip rule at the 50/80/90% quantile of the training days' fitted scores.
 
 ## Results
@@ -108,12 +108,12 @@ and in the extreme deciles they part.
 
 | test-day IC (24 days) | 5 s | 30 s | 60 s | 300 s |
 |---|---|---|---|---|
-| BTC | +0.078 [0.065, 0.092] | +0.003 | −0.005 | −0.037 [−0.058, −0.017] |
-| ETH | +0.058 [0.048, 0.069] | +0.012 [0.004, 0.020] | +0.019 [0.008, 0.029] | −0.000 |
+| BTC | +0.078 [0.065, 0.093] | +0.004 | −0.003 | −0.038 [−0.058, −0.017] |
+| ETH | +0.059 [0.049, 0.070] | +0.012 [0.004, 0.021] | +0.019 [0.007, 0.030] | +0.003 |
 
 **At 5 s** the score is well calibrated: its deciles sit on the diagonal. Skipping
 the top half of fills by score keeps fills about 0.04 bp per posted fill better than
-skipping half at random. BTC: 0.042 [0.037, 0.047]; ETH: 0.039 [0.035, 0.044]. All
+skipping half at random. BTC: 0.043 [0.038, 0.047]; ETH: 0.040 [0.035, 0.044]. All
 24 days are positive for both. It is real, but it is about 4% of the 1 bp adverse
 cost, so not worth an extra rule.
 
@@ -140,6 +140,15 @@ cost, so not worth an extra rule.
   decides emptiness), and there is a regression test. The ICs barely moved.
 - **NaN markouts.** Markouts across stale bars were NaN, which made two decile means
   NaN. They are now stored as null.
+- **Found in review (2026-12-15), fixed and re-run.** None changed a conclusion; every
+  number here is from the re-run.
+  - `large_30s` used the *current* day's 99.9% trade size, not the previous day's as
+    documented, so a later trade could change earlier values: a look-ahead. Its ICs moved
+    by at most 0.003.
+  - A fill late in the day could enter training although its markout read the test
+    day's prices. Training now uses only markouts that ended before the test day.
+  - A missing book-depth file would have carried the previous day's last snapshot all
+    day; snapshots now expire after 2 minutes. No file was missing in this run.
 
 ## Caveats
 
