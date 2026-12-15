@@ -57,8 +57,8 @@ def build_market(study: Study, market: str, symbol: str, days: list[dt.date],
 
 def build_features(study: Study, segment: str, days: list[dt.date]) -> None:
     """Write ``<data root>/derived/features/segment=/symbol=/market=/part-0.parquet``."""
-    i0 = study.days.index(days[0])
-    warmup = study.days[i0 - 1] if i0 > 0 else None
+    prev = days[0] - dt.timedelta(days=1)   # forward days continue past the study window
+    warmup = prev if prev >= study.days[0] else None
     f = study["features"]
     for sym in study["data"]["symbols"]:
         per_market = {m: build_market(study, m, sym, days, warmup) for m in study["data"]["markets"]}

@@ -108,10 +108,13 @@ the clean confirmation.
 * **Profitable** (stronger, reported separately): the selected strategy's mean daily net
   P&L on the holdout is above zero.
 
-**Confirmatory test, forward window.** The 30 days from 2026-12-06, not yet published
-when this plan was frozen, are scored once with the selected strategy and the baseline,
-under the same rule. The simulator refuses forward days until tag `prereg-v2` exists and
-`CSR_OPEN_FORWARD=1` is set.
+**Confirmatory test, forward window.** The 30 days from 2026-12-06 are scored once with
+the selected strategy and the baseline, under the same rule. The plan was written on
+2026-12-06, before any of these days was published. Some had been published by the time
+it was frozen at `prereg-v2`, but none was read for this study. The data loader refuses
+every day from 2026-12-06 on until tag `prereg-v2` exists and `CSR_OPEN_FORWARD=1` is
+set, and the forward run is the only step that sets it. The
+window is clean because no phase-2 choice can see it, not because it was unpublished.
 
 All 144 variants are reported, on development and holdout days.
 
@@ -120,7 +123,73 @@ All 144 variants are reported, on development and holdout days.
 If no variant beats the baseline under the rule, or none is profitable, that is reported
 with the same prominence, with every table.
 
-## 8. Deviations
+## 8. Implementation details (settled before the tag)
+
+The simulator (`src/csr/execution.py`, `src/csr/phase2.py`) was written and tested on
+synthetic data only before `prereg-v2`. It settles these points that §2–§6 leave open:
+
+1. **Data guard.** Every phase-2 step refuses real data until tag `prereg-v2` exists, so
+   the plan is frozen before the simulator sees any day, development days included. The
+   check sits in each phase-2 function, not only in the `make` targets. Forward days are
+   locked from 2026-12-06 (or the config's start, if earlier): editing the config cannot
+   unlock one.
+2. **One order or position at a time.** After a passive entry order expires unfilled
+   (end of bar `t + 10`), the next entry can be decided on bar `t + 10`. After a position
+   closes on bar `x`, the next entry can be decided on bar `x` (as in phase 1).
+3. **End of day.** A day's bars are its scored prediction rows, the clock phase 1 trades
+   on. Rows whose label would run past midnight are not scored, so a day ends h + 1
+   seconds early (23:54:59 for h = 300), the same for every variant. Taker and passive
+   variants therefore share one clock, and the taker / fixed / none variant stays phase 1.
+   A passive order (entry or `maker_both` exit) can fill up to the day's second-to-last
+   bar, so no position is opened and closed on the last bar. Every exit is moved to the
+   last bar at the latest and filled there as a taker; for `maker_both` that close counts
+   as a taker exit.
+4. **Signal exit.** A missing prediction (the ridge has no complete feature row) does not
+   end the hold; the cap of 5 × horizon still applies. An entry signal on the day's last
+   bar opens nothing under a signal exit.
+5. **`maker_both` exit with no opposite proxy** (no buyer- or seller-initiated trade yet
+   since the start of the build, which reads two days before the segment's first day; the
+   proxies carry across midnight): the position is closed with a taker fill on the decision bar.
+6. **Taker variants** are priced by the phase-1 accounting itself: two same-side holds
+   that meet form one continuous position with no trade between them, and trades are
+   counted as phase 1 counts them. The taker / fixed / none variant therefore reproduces
+   phase 1 bit for bit, day by day (`tests/test_execution.py`, `tests/test_phase2.py`).
+7. **Calm filter.** The rolling count is the trades in bars `t - 299 .. t`. The first day
+   of a build has no previous-day median and never counts as calm; the build reads two
+   earlier days first, so the first holdout (forward) day's limit comes from the last
+   development (holdout) day.
+8. **Sensitivities.** "Fees in BNB" and "all costs doubled" re-price the same fills.
+   The "touch" rule re-simulates the passive variants (fills change) and is reported as
+   `net_alt_fill`. The fee frontier is the line `maker x maker notional + (taker + half
+   spread) x taker notional = gross P&L`, reported per variant with the taker fee at which
+   it breaks even at the VIP 0 maker fee, and the maker fee at which it breaks even at the
+   VIP 0 taker fee.
+9. **Break-even cover** = gross P&L / cost at VIP 0 fees, which equals the break-even
+   one-way cost divided by the actual one-way cost per unit traded. The success rule
+   compares it for the selected variant and the baseline on the days being tested.
+10. **Deflation for N = 204.** N counts every phase-1 variant in `results/runs.csv` plus
+    the 144; the variance is taken over the finite development net Sharpes of both phases.
+11. **Paired test.** The bootstrap resamples days independently (seed 20261207). A day
+    on which a variant has no row (no threshold yet; not expected on the holdout or the
+    forward window) counts as zero P&L for it.
+12. **Selection is final.** Before the holdout or forward step reads, builds or evaluates
+    anything for its days, it checks that `selection.json` holds the development winner of
+    the logged grid and the registered baseline, then writes `selection.lock`. Once the lock or any holdout or
+    forward output exists, the development search refuses to run. A retry after a failed
+    step must carry the locked selection. The holdout and forward tests each run once. A
+    closed step refuses before it rebuilds any input, prediction or feature.
+13. **Undefined Sharpe.** A variant whose development net Sharpe is undefined (constant
+    daily P&L) cannot be selected; if no eligible variant has a finite Sharpe, selection
+    stops with an error. An exact tie goes to the smallest variant key. `dev_variants.csv`
+    keeps every value exactly, so the holdout and forward check recomputes the same winner.
+14. **Tag check.** If `prereg-v2` exists but `configs/phase2.toml` cannot be read at it,
+    phase 2 refuses to run. Phase 2 trades phase 1's predictions unchanged, so every
+    phase-2 step also checks the study config it runs on (whichever file it was loaded
+    from) against `configs/study.toml` at `prereg-v1`, which must be readable: a change to a
+    section that makes those predictions (`window`, `data`, `labels`, `features`, `cv`,
+    `models`) refuses, and any other changed section is logged as a deviation.
+
+## 9. Deviations
 
 Any change after the `prereg-v2` tag is listed here with date and reason.
 

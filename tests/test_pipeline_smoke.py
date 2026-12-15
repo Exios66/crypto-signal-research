@@ -19,6 +19,10 @@ N_DAYS, DEV = 5, 4
 
 @pytest.fixture
 def study(tmp_path, monkeypatch):
+    return make_study(tmp_path, monkeypatch)
+
+
+def make_study(tmp_path, monkeypatch) -> Study:
     """A 5-day window (4 development + 1 holdout) that replaces the canonical one."""
     monkeypatch.setenv("QDATA_ROOT", str(tmp_path / "qd"))
     cfg = Study.load().raw
