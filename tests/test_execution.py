@@ -222,3 +222,36 @@ def test_maker_both_exit_on_the_last_bar_is_a_taker_close():
     b = book_from(n, pred=pred, min_sell=min_sell, max_buy=max_buy)
     day = simulate_day(b, Rule("maker_both", "fixed", "none", 12), 0.5)
     assert [(f.bar, f.maker) for f in day.fills] == [(11, True), (29, False)]
+
+
+def test_signal_exit_candidate_on_the_last_bar_terminates():
+    """It used to loop forever: e == f on the last bar never advanced the candidate index."""
+    import signal
+
+    def boom(*_):
+        raise TimeoutError("simulate_day did not terminate")
+    old = signal.signal(signal.SIGALRM, boom)
+    signal.alarm(10)
+    try:
+        day = simulate_day(book_from(2, pred=[0.0, 1.0]), Rule("taker", "signal", "none", 1), 0.5)
+        assert day.n_trades == 0 and not day.target.any()
+        b = random_book(seed=5)
+        b.pred[-1] = 5.0
+        for ex in ("taker", "maker_entry", "maker_both"):
+            simulate_day(b, Rule(ex, "signal", "none", 7), 0.5)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_maker_both_end_of_day_close_counts_as_a_taker_exit():
+    n = 20
+    pred = np.zeros(n)
+    pred[16] = 1.0
+    min_sell = np.full(n, NAN)
+    min_sell[17] = 99.0                # entry fills on bar 17; exit at 22 is clipped to bar 19
+    b = book_from(n, pred=pred, min_sell=min_sell)
+    both = simulate_day(b, Rule("maker_both", "fixed", "none", 5), 0.5)
+    assert [(f.bar, f.maker) for f in both.fills] == [(17, True), (19, False)]
+    assert both.taker_exits == 1
+    assert simulate_day(b, Rule("maker_entry", "fixed", "none", 5), 0.5).taker_exits == 0

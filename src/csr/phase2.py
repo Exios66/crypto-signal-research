@@ -262,15 +262,24 @@ def phase1_sharpes(path: Path) -> list[float]:
     return list(latest.values())
 
 
-def select(p2: dict, summary: pl.DataFrame, daily: pl.DataFrame, phase1_runs: Path) -> dict:
-    """The selected variant (development rows only) and its deflated Sharpe."""
+def _winner(p2: dict, summary: pl.DataFrame) -> dict:
+    """The development row with the highest selection metric among variants with enough
+    trades. An undefined metric (NaN: constant daily P&L) is never selected; polars would
+    otherwise sort NaN above every number."""
     if set(summary["segment"].unique()) != {"dev"}:
         raise ValueError("selection must read development rows only")
     metric = p2["selection"]["metric"]
-    eligible = summary.filter(pl.col("trades") >= p2["selection"]["min_trades"])
+    eligible = summary.filter((pl.col("trades") >= p2["selection"]["min_trades"])
+                              & pl.col(metric).is_finite())
     if eligible.height == 0:
-        raise ValueError("no variant has enough development trades to be selected")
-    best = eligible.sort(metric, descending=True, nulls_last=True).row(0, named=True)
+        raise ValueError("no variant has enough development trades and a finite "
+                         f"{metric} to be selected")
+    return eligible.sort(metric, descending=True).row(0, named=True)
+
+
+def select(p2: dict, summary: pl.DataFrame, daily: pl.DataFrame, phase1_runs: Path) -> dict:
+    """The selected variant (development rows only) and its deflated Sharpe."""
+    best = _winner(p2, summary)
     sel = {k: best[k] for k in VARIANT_KEYS}
     r = _rows(daily, sel).sort("date")["net"].to_numpy()
     s2 = summary["sharpe_net"].drop_nans().drop_nulls().to_list()
@@ -334,12 +343,50 @@ def _write(df: pl.DataFrame, path: Path) -> None:
     df.write_csv(path, float_precision=8)
 
 
+LOCK = "selection.lock"
+# Any of these means holdout or forward results may have been seen: the selection is final.
+_EVALUATED = (LOCK, "holdout_daily.csv", "holdout_test.json", "forward_daily.csv",
+              "forward_test.json")
+
+
+def _check_selection(p2: dict, out: Path, sel: dict) -> None:
+    """The selection must be the development winner of the logged grid, unchanged."""
+    logged = {r["variant"] for r in runs.read_runs(out / "phase2_runs.csv")}
+    if {variant_key(p2, v) for v in variant_grid(p2)} != logged:
+        raise ValueError("the grid differs from the development variants logged in "
+                         "phase2_runs.csv; rerun nothing on the holdout until that is explained")
+    winner = variant_key(p2, _winner(p2, pl.read_csv(out / "dev_variants.csv")))
+    if not (sel["selected_key"] == variant_key(p2, sel["selected"]) == winner
+            and sel["baseline_key"] == variant_key(p2, p2["evaluation"]["baseline"])
+            == variant_key(p2, sel["baseline"])):
+        raise ValueError(f"selection.json does not hold the development winner ({winner}) and the "
+                         "registered baseline; rerun nothing until that is explained")
+
+
+def _lock(out: Path, sel: dict, step: str) -> None:
+    """Freeze the selection on disk *before* any holdout or forward result exists. A retry
+    after a failed run may proceed only with the same selection."""
+    lock = out / LOCK
+    if lock.exists():
+        held = json.loads(lock.read_text())
+        if held["selected_key"] != sel["selected_key"]:
+            raise SelectionFrozen(f"selection.json differs from the selection frozen by "
+                                  f"{held['locked_by']} ({held['selected_key']})")
+        return
+    lock.write_text(json.dumps({"selected_key": sel["selected_key"],
+                                "baseline_key": sel["baseline_key"], "locked_by": step,
+                                "locked_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds")},
+                               indent=2) + "\n")
+
+
 def search(study: Study, p2: dict, results: Path) -> dict:
     """Development days: every variant, logged against the budget; then the selection."""
     out = results / "phase2"
-    if (out / "holdout_test.json").exists():
-        raise SelectionFrozen("the holdout test has been run: the development selection is final "
-                              f"(remove {out} only to start phase 2 over, and say so)")
+    seen = [f for f in _EVALUATED if (out / f).exists()]
+    if seen:
+        raise SelectionFrozen(f"holdout or forward evaluation has started ({', '.join(seen)}): the "
+                              f"development selection is final (remove {out} only to start "
+                              "phase 2 over, and say so)")
     variants = variant_grid(p2)
     daily = run_grid(study, p2, "dev", variants)
     summary = summarize(daily)
@@ -364,12 +411,12 @@ def holdout(study: Study, p2: dict, results: Path) -> dict:
     """Holdout days: all variants reported; the selected one tested against the baseline."""
     guard("holdout")
     out = results / "phase2"
+    if (out / "holdout_test.json").exists():
+        raise SelectionFrozen("the phase-2 holdout test has run; it runs once")
     sel = json.loads((out / "selection.json").read_text())
-    logged = {r["variant"] for r in runs.read_runs(out / "phase2_runs.csv")}
+    _check_selection(p2, out, sel)
+    _lock(out, sel, "holdout")
     grid = variant_grid(p2)
-    if {variant_key(p2, v) for v in grid} != logged or sel["selected_key"] not in logged:
-        raise ValueError("the grid or selection differs from the development variants logged in "
-                         "phase2_runs.csv; rerun nothing on the holdout until that is explained")
     daily = run_grid(study, p2, "holdout", grid, history_segments=("dev",))
     _write(daily, out / "holdout_daily.csv")
     _write(summarize(daily), out / "holdout_variants.csv")
@@ -385,7 +432,11 @@ def forward(study: Study, p2: dict, results: Path) -> dict:
     """The confirmatory forward window: the selected variant and the baseline only."""
     guard("forward")
     out = results / "phase2"
+    if (out / "forward_test.json").exists():
+        raise SelectionFrozen("the forward test has run; it runs once")
     sel = json.loads((out / "selection.json").read_text())
+    _check_selection(p2, out, sel)
+    _lock(out, sel, "forward")
     pair = [sel["selected"], sel["baseline"]]
     pair = [dict(t) for t in {tuple(sorted(v.items())) for v in pair}]
     daily = run_grid(study, p2, "forward", pair, history_segments=("dev", "holdout"))

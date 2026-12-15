@@ -136,11 +136,17 @@ synthetic data only before `prereg-v2`. It settles these points that §2–§6 l
 2. **One order or position at a time.** After a passive entry order expires unfilled
    (end of bar `t + 10`), the next entry can be decided on bar `t + 10`. After a position
    closes on bar `x`, the next entry can be decided on bar `x` (as in phase 1).
-3. **End of day.** A passive order (entry or `maker_both` exit) can fill up to the day's
-   second-to-last bar, so no position is opened and closed on the last bar; every exit is
-   moved to the last bar at the latest and filled there as a taker.
+3. **End of day.** A day's bars are its scored prediction rows, the clock phase 1 trades
+   on. Rows whose label would run past midnight are not scored, so a day ends h + 1
+   seconds early (23:54:59 for h = 300), the same for every variant. Taker and passive
+   variants therefore share one clock, and the taker / fixed / none variant stays phase 1.
+   A passive order (entry or `maker_both` exit) can fill up to the day's second-to-last
+   bar, so no position is opened and closed on the last bar. Every exit is moved to the
+   last bar at the latest and filled there as a taker; for `maker_both` that close counts
+   as a taker exit.
 4. **Signal exit.** A missing prediction (the ridge has no complete feature row) does not
-   end the hold; the cap of 5 × horizon still applies.
+   end the hold; the cap of 5 × horizon still applies. An entry signal on the day's last
+   bar opens nothing under a signal exit.
 5. **`maker_both` exit with no opposite proxy** (no buyer- or seller-initiated trade yet
    that day or the day before): the position is closed with a taker fill on the decision bar.
 6. **Taker variants** are priced by the phase-1 accounting itself: two same-side holds
@@ -165,9 +171,16 @@ synthetic data only before `prereg-v2`. It settles these points that §2–§6 l
 11. **Paired test.** The bootstrap resamples days independently (seed 20261207). A day
     on which a variant has no row (no threshold yet; not expected on the holdout or the
     forward window) counts as zero P&L for it.
-12. **Selection is final.** Once the holdout test has run, the development search refuses
-    to run again, and the holdout step refuses a grid or selection that differs from the
-    development variants logged in `phase2_runs.csv`.
+12. **Selection is final.** Before the holdout or forward step evaluates anything, it
+    checks that `selection.json` holds the development winner of the logged grid and the
+    registered baseline, then writes `selection.lock`. Once the lock or any holdout or
+    forward output exists, the development search refuses to run. A retry after a failed
+    step must carry the locked selection. The holdout and forward tests each run once.
+13. **Undefined Sharpe.** A variant whose development net Sharpe is undefined (constant
+    daily P&L) cannot be selected; if no eligible variant has a finite Sharpe, selection
+    stops with an error.
+14. **Tag check.** If `prereg-v2` exists but `configs/phase2.toml` cannot be read at it,
+    phase 2 refuses to run.
 
 ## 9. Deviations
 

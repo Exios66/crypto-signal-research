@@ -167,14 +167,16 @@ def assert_phase2_frozen() -> None:
         raise Phase2Locked(f"git tag {PREREG2_TAG} not found: freeze PREREGISTRATION_PHASE2.md "
                            "and configs/phase2.toml before running phase 2 on real data.")
     frozen = tagged_config(tag=PREREG2_TAG, path="configs/phase2.toml")
-    if frozen is not None:
-        current = load_phase2()
-        if frozen["forward"] != current["forward"]:
-            raise Phase2Locked(f"configs/phase2.toml [forward] differs from the {PREREG2_TAG} version.")
-        changed = sorted(k for k in set(frozen) | set(current) if frozen.get(k) != current.get(k))
-        if changed:
-            log.warning("configs/phase2.toml sections changed since %s: %s; list them under "
-                        "Deviations in PREREGISTRATION_PHASE2.md", PREREG2_TAG, changed)
+    if frozen is None:
+        raise Phase2Locked(f"configs/phase2.toml cannot be read at tag {PREREG2_TAG}: the tag must "
+                           "point at the commit that freezes PREREGISTRATION_PHASE2.md and the config.")
+    current = load_phase2()
+    if frozen["forward"] != current["forward"]:
+        raise Phase2Locked(f"configs/phase2.toml [forward] differs from the {PREREG2_TAG} version.")
+    changed = sorted(k for k in set(frozen) | set(current) if frozen.get(k) != current.get(k))
+    if changed:
+        log.warning("configs/phase2.toml sections changed since %s: %s; list them under "
+                    "Deviations in PREREGISTRATION_PHASE2.md", PREREG2_TAG, changed)
 
 
 def assert_forward_unlocked() -> None:

@@ -181,7 +181,9 @@ def _simulate_taker(book: DayBook, rule: Rule, threshold: float) -> DayTrades:
         side = 1 if book.pred[f] > 0 else -1
         e = _exit_bar(book, rule, f, side) if rule.exit == "signal" else min(f + rule.horizon, n)
         target[f:e] = side
-        i = int(np.searchsorted(cand, e, side="left"))
+        # A signal-exit candidate on the last bar has e == f (no hold possible): step past it.
+        # A fixed exit always has e > f, so this changes nothing on the phase-1 path.
+        i = int(np.searchsorted(cand, max(e, f + 1), side="left"))
     # Counted on the path before the end-of-day close, exactly as phase 1 counts them (an
     # entry signal on the day's last bar counts once although run_backtest never trades it).
     entries = int(np.sum((target != 0) & (np.diff(target, prepend=np.int8(0)) != 0)))
@@ -220,6 +222,8 @@ def _simulate_passive(book: DayBook, rule: Rule, threshold: float) -> DayTrades:
                 out.fills.append(Fill(x, -units, float(book.last[x]), maker=False))
         else:
             x = e
+            if rule.execution == "maker_both":   # exit decided on the last bar: end-of-day close
+                out.taker_exits += 1
             out.fills.append(Fill(x, -units, float(book.last[x]), maker=False))
         i = int(np.searchsorted(cand, x, side="left"))
     return out
