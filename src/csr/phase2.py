@@ -59,9 +59,10 @@ class SelectionFrozen(RuntimeError):
     """The development selection cannot be redone once the holdout test has been run."""
 
 
-def guard(*segments: str) -> None:
-    """Every phase-2 step: prereg-v2 must exist (§8.1), plus the lock of each segment read."""
-    assert_phase2_frozen()
+def guard(study: Study | None, *segments: str) -> None:
+    """Every phase-2 step: prereg-v2 must exist (§8.1), the study's signal sections must be
+    the prereg-v1 ones (§8.14), plus the lock of each segment read."""
+    assert_phase2_frozen(study)
     if any(s != "dev" for s in segments):
         assert_holdout_unlocked()
     if "forward" in segments:
@@ -92,7 +93,7 @@ def build_inputs(study: Study, p2: dict, segment: str, days: list[dt.date]) -> N
     built day has no limit and never counts as calm. Up to WARMUP_DAYS earlier days are
     read first (never before the study window), then dropped.
     """
-    guard(segment)
+    guard(study, segment)
     window = p2["filter"]["activity_window_s"]
     first = study.days[0]
     warm = [days[0] - dt.timedelta(days=k) for k in range(WARMUP_DAYS, 0, -1)]
@@ -163,7 +164,7 @@ def run_grid(study: Study, p2: dict, segment: str, variants: list[dict],
              history_segments: tuple[str, ...] = ()) -> pl.DataFrame:
     """Daily results of ``variants`` on ``segment``. Thresholds use the predictions of the
     ``history_segments`` and of earlier days of this segment (never the same day)."""
-    guard(segment, *history_segments)
+    guard(study, segment, *history_segments)
     model = p2["signal"]["model"]
     ex = p2["execution"]
     rows = []
@@ -435,7 +436,7 @@ def search(study: Study, p2: dict, results: Path) -> dict:
 
 def holdout(study: Study, p2: dict, results: Path) -> dict:
     """Holdout days: all variants reported; the selected one tested against the baseline."""
-    guard("holdout")
+    guard(study, "holdout")
     out = results / "phase2"
     assert_open(results, "holdout")
     sel = freeze_selection(p2, results, "holdout")
@@ -453,7 +454,7 @@ def holdout(study: Study, p2: dict, results: Path) -> dict:
 
 def forward(study: Study, p2: dict, results: Path) -> dict:
     """The confirmatory forward window: the selected variant and the baseline only."""
-    guard("forward")
+    guard(study, "forward")
     out = results / "phase2"
     assert_open(results, "forward")
     sel = freeze_selection(p2, results, "forward")

@@ -35,19 +35,20 @@ def small_p2() -> dict:
                            "baseline": {**p2["evaluation"]["baseline"], "horizon_s": 30}}}
 
 
-def _tagged(repo=None, tag=None, path="configs/study.toml"):
-    """phase2.toml as tagged = the working tree's; no tagged study.toml (phase-1 check skipped)."""
-    return config.load_phase2() if path.endswith("phase2.toml") else None
+def freeze(monkeypatch, study=None):
+    """As if prereg-v2 were tagged on the working tree's phase-2 config, and prereg-v1 on the
+    study config the test runs on (``study``; default configs/study.toml)."""
+    tagged_study = study.raw if study is not None else Study.load().raw
 
-
-def freeze(monkeypatch):
-    """As if prereg-v2 were tagged on the working tree's phase-2 config."""
+    def _tagged(repo=None, tag=None, path="configs/study.toml"):
+        return config.load_phase2() if path.endswith("phase2.toml") else tagged_study
     monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: True)
     monkeypatch.setattr(config, "tagged_config", _tagged)
+    monkeypatch.setattr(config, "working_study_config", lambda: tagged_study)
 
 
-def unlock(monkeypatch):
-    freeze(monkeypatch)
+def unlock(monkeypatch, study=None):
+    freeze(monkeypatch, study)
     monkeypatch.setenv(config.HOLDOUT_ENV, "1")
     monkeypatch.setattr(config, "prereg_tag_exists", lambda repo=None: True)
 
@@ -61,7 +62,7 @@ def test_registered_grid_is_144_variants_with_the_baseline_among_them():
 
 
 def test_quote_inputs_and_calm_limit(study, monkeypatch):
-    freeze(monkeypatch)
+    freeze(monkeypatch, study)
     cmd_features(study, Namespace(segment="dev"))
     p2 = small_p2()
     phase2.build_inputs(study, p2, "dev", study.dev_days)
@@ -89,7 +90,7 @@ def test_phase2_dev_holdout_end_to_end(study, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: False)
     with pytest.raises(Phase2Locked, match="prereg-v2"):
         phase2.build_inputs(study, p2, "dev", study.dev_days)
-    freeze(monkeypatch)
+    freeze(monkeypatch, study)
     phase2.build_inputs(study, p2, "dev", study.dev_days)
     sel = phase2.search(study, p2, res)
 
@@ -123,7 +124,7 @@ def test_phase2_dev_holdout_end_to_end(study, tmp_path, monkeypatch):
         phase2.run_grid(study, p2, "dev", phase2.variant_grid(p2)[:1], history_segments=("holdout",))
 
     # holdout: phase-1 holdout run first (features + predictions), then phase 2
-    unlock(monkeypatch)
+    unlock(monkeypatch, study)
     cmd_holdout(study, Namespace(segment="holdout", results=res))
     phase2.build_inputs(study, p2, "holdout", study.holdout_days)
     # a selection edited to another logged variant is refused before anything is evaluated
@@ -198,7 +199,7 @@ def test_phase2_refused_before_prereg_v2(study, tmp_path, monkeypatch):
 
 
 def test_forward_days_locked(study, tmp_path, monkeypatch):
-    unlock(monkeypatch)
+    unlock(monkeypatch, study)
     monkeypatch.delenv(config.FORWARD_ENV, raising=False)
     with pytest.raises(Phase2Locked, match=config.FORWARD_ENV):
         cmd_phase2_forward(study, Namespace(segment="forward", results=tmp_path / "r"))
@@ -231,7 +232,7 @@ def test_derived_forward_tables_need_the_forward_lock(monkeypatch):
     with pytest.raises(Phase2Locked, match=config.FORWARD_ENV):
         load_features("forward", "BTCUSDT", "futures")
     with pytest.raises(Phase2Locked, match=config.FORWARD_ENV):
-        phase2.guard("dev", "forward")
+        phase2.guard(None, "dev", "forward")
 
 
 def _summary(rows):
@@ -251,7 +252,7 @@ def test_selection_never_picks_an_undefined_sharpe():
 
 @pytest.mark.parametrize("seen", phase2._EVALUATED)
 def test_search_refuses_once_any_evaluation_has_started(study, tmp_path, monkeypatch, seen):
-    freeze(monkeypatch)
+    freeze(monkeypatch, study)
     out = tmp_path / "phase2"
     out.mkdir()
     (out / seen).write_text("{}")
@@ -284,10 +285,10 @@ def test_phase2_applies_the_phase1_window_freeze(monkeypatch):
     monkeypatch.setattr(config, "tagged_config", lambda repo=None, tag=None, path="configs/study.toml":
                         config.load_phase2() if path.endswith("phase2.toml") else moved)
     with pytest.raises(Phase2Locked, match=r"\[window\] differs"):
-        config.assert_phase2_frozen()
+        config.assert_phase2_frozen(Study(study_cfg))
     monkeypatch.setattr(config, "tagged_config", lambda repo=None, tag=None, path="configs/study.toml":
                         config.load_phase2() if path.endswith("phase2.toml") else study_cfg)
-    config.assert_phase2_frozen()
+    config.assert_phase2_frozen(Study(study_cfg))
 
 
 @pytest.mark.parametrize(("step", "cmd", "done"), [
@@ -309,7 +310,7 @@ def test_closed_steps_refuse_before_rebuilding_anything(monkeypatch, tmp_path, s
     monkeypatch.setattr(pipeline.evaluate, "run", rebuilt)
     monkeypatch.setattr(pipeline.phase2, "build_inputs", rebuilt)
     with pytest.raises(phase2.SelectionFrozen):
-        getattr(pipeline, cmd)(None, Namespace(segment=step, results=tmp_path))
+        getattr(pipeline, cmd)(Study.load(), Namespace(segment=step, results=tmp_path))
 
 
 @pytest.mark.parametrize("section", config.SIGNAL_SECTIONS)
@@ -323,11 +324,11 @@ def test_phase2_refuses_a_changed_signal_section(monkeypatch, section):
     monkeypatch.setattr(config, "tagged_config", lambda repo=None, tag=None, path="configs/study.toml":
                         config.load_phase2() if path.endswith("phase2.toml") else moved)
     with pytest.raises(Phase2Locked, match=rf"\[{section}\] differs"):
-        config.assert_phase2_frozen()
+        config.assert_phase2_frozen(Study(study_cfg))
     other = {**study_cfg, "metrics": {"changed": True}}     # not a signal section: logged only
     monkeypatch.setattr(config, "tagged_config", lambda repo=None, tag=None, path="configs/study.toml":
                         config.load_phase2() if path.endswith("phase2.toml") else other)
-    config.assert_phase2_frozen()
+    config.assert_phase2_frozen(Study(study_cfg))
 
 
 @pytest.mark.parametrize(("cmd", "step"), [("cmd_phase2_holdout", "holdout"),
@@ -350,7 +351,7 @@ def test_interrupted_run_has_already_frozen_the_selection(monkeypatch, tmp_path,
     monkeypatch.setattr(pipeline.evaluate, "run", interrupted)
     monkeypatch.setattr(pipeline.phase2, "build_inputs", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        getattr(pipeline, cmd)(Namespace(holdout_days=[]), Namespace(segment=step, results=tmp_path))
+        getattr(pipeline, cmd)(Study.load(), Namespace(segment=step, results=tmp_path))
     assert json.loads((out / phase2.LOCK).read_text())["locked_by"] == step
     with pytest.raises(phase2.SelectionFrozen):
         phase2.assert_open(tmp_path, "search")
@@ -374,3 +375,24 @@ def test_winner_recomputed_from_disk_survives_a_near_tie(tmp_path):
     assert (phase2.variant_key(p2, phase2._winner(p2, tie))
             == phase2.variant_key(p2, phase2._winner(p2, tie.reverse()))
             == min(phase2.variant_key(p2, a), phase2.variant_key(p2, b)))
+
+
+def test_phase2_checks_the_study_it_runs_on(monkeypatch):
+    """An alternate study file (``--config``) with a changed signal section is refused even
+    though configs/study.toml itself is unchanged; one with the same signal sections runs."""
+    freeze(monkeypatch)                                   # prereg-v1 = configs/study.toml
+    base = Study.load().raw
+    with pytest.raises(Phase2Locked, match=r"\[models\] differs"):
+        config.assert_phase2_frozen(Study({**base, "models": {**base["models"], "ridge_alpha": 10.0}}))
+    config.assert_phase2_frozen(Study({**base, "metrics": {**base["metrics"], "seed": 1}}))
+    with pytest.raises(Phase2Locked, match=r"\[models\] differs"):     # every phase-2 step
+        phase2.guard(Study({**base, "models": {**base["models"], "ridge_alpha": 10.0}}), "dev")
+
+
+def test_phase2_needs_a_readable_prereg_v1_study_config(monkeypatch):
+    monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: True)
+    monkeypatch.setattr(config, "tagged_config", lambda repo=None, tag=None, path="configs/study.toml":
+                        config.load_phase2() if path.endswith("phase2.toml") else None)
+    with pytest.raises(Phase2Locked, match="prereg-v1"):
+        config.assert_phase2_frozen(Study.load())
+    config.assert_phase2_frozen()      # the data loaders' guard checks the phase-2 config only
