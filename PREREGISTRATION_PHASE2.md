@@ -180,7 +180,8 @@ synthetic data only before `prereg-v2`. It settles these points that §2–§6 l
     closed step refuses before it rebuilds any input, prediction or feature.
 13. **Undefined Sharpe.** A variant whose development net Sharpe is undefined (constant
     daily P&L) cannot be selected; if no eligible variant has a finite Sharpe, selection
-    stops with an error.
+    stops with an error. An exact tie goes to the smallest variant key. `dev_variants.csv`
+    keeps every value exactly, so the holdout and forward check recomputes the same winner.
 14. **Tag check.** If `prereg-v2` exists but `configs/phase2.toml` cannot be read at it,
     phase 2 refuses to run. Phase 2 trades phase 1's predictions unchanged, so every
     phase-2 step also checks `configs/study.toml` against `prereg-v1`: a change to a section

@@ -354,3 +354,23 @@ def test_interrupted_run_has_already_frozen_the_selection(monkeypatch, tmp_path,
     assert json.loads((out / phase2.LOCK).read_text())["locked_by"] == step
     with pytest.raises(phase2.SelectionFrozen):
         phase2.assert_open(tmp_path, "search")
+
+
+def test_winner_recomputed_from_disk_survives_a_near_tie(tmp_path):
+    """dev_variants.csv is written losslessly, so the holdout check recomputes the same
+    winner as the search even when two Sharpes differ below the 8th decimal."""
+    p2 = config.load_phase2()
+    a, b = phase2.variant_grid(p2)[:2]
+    summary = pl.DataFrame([{**a, "segment": "dev", "trades": 50, "sharpe_net": 0.1234567891},
+                            {**b, "segment": "dev", "trades": 50, "sharpe_net": 0.1234567894}])
+    phase2._write(summary, tmp_path / "dev_variants.csv", lossless=True)
+    back = pl.read_csv(tmp_path / "dev_variants.csv")
+    assert back["sharpe_net"].to_list() == summary["sharpe_net"].to_list()
+    win = phase2.variant_key(p2, phase2._winner(p2, summary))
+    assert win == phase2.variant_key(p2, b)
+    assert phase2.variant_key(p2, phase2._winner(p2, back)) == win
+    # an exact tie is broken by variant key, whatever the row order
+    tie = summary.with_columns(pl.lit(0.5).alias("sharpe_net"))
+    assert (phase2.variant_key(p2, phase2._winner(p2, tie))
+            == phase2.variant_key(p2, phase2._winner(p2, tie.reverse()))
+            == min(phase2.variant_key(p2, a), phase2.variant_key(p2, b)))

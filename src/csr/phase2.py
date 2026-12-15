@@ -274,7 +274,9 @@ def _winner(p2: dict, summary: pl.DataFrame) -> dict:
     if eligible.height == 0:
         raise ValueError("no variant has enough development trades and a finite "
                          f"{metric} to be selected")
-    return eligible.sort(metric, descending=True).row(0, named=True)
+    # highest metric; an exact tie goes to the smallest variant key, so the winner never
+    # depends on row order
+    return min(eligible.to_dicts(), key=lambda r: (-r[metric], variant_key(p2, r)))
 
 
 def select(p2: dict, summary: pl.DataFrame, daily: pl.DataFrame, phase1_runs: Path) -> dict:
@@ -338,9 +340,10 @@ def paired_test(p2: dict, daily: pl.DataFrame, selection: dict) -> dict:
 
 # ---------------------------------------------------------------- steps
 
-def _write(df: pl.DataFrame, path: Path) -> None:
+def _write(df: pl.DataFrame, path: Path, lossless: bool = False) -> None:
+    """8 decimals for reading; ``lossless`` keeps every float exactly (round-trip)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    df.write_csv(path, float_precision=8)
+    df.write_csv(path, float_precision=None if lossless else 8)
 
 
 LOCK = "selection.lock"
@@ -422,7 +425,7 @@ def search(study: Study, p2: dict, results: Path) -> dict:
                       "sharpe_daily_gross": r["sharpe_gross"]},
                      runs_csv, budget=p2["grid"]["variant_budget"])
     _write(daily, out / "dev_daily.csv")
-    _write(summary, out / "dev_variants.csv")
+    _write(summary, out / "dev_variants.csv", lossless=True)   # the winner is recomputed from it
     sel = select(p2, summary, daily, results / "runs.csv")
     (out / "selection.json").write_text(json.dumps(sel, indent=2, default=str) + "\n")
     log.info("selected %s: dev Sharpe %.3f, DSR(144) %.3f", sel["selected_key"],
