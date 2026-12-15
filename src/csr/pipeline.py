@@ -125,7 +125,7 @@ def cmd_holdout(study: Study, args: argparse.Namespace) -> None:
 
 
 def cmd_phase2(study: Study, args: argparse.Namespace) -> None:
-    assert_phase2_frozen()
+    assert_phase2_frozen(study)
     phase2.assert_open(args.results, "search")
     p2 = load_phase2()
     phase2.build_inputs(study, p2, "dev", study.dev_days)
@@ -134,7 +134,7 @@ def cmd_phase2(study: Study, args: argparse.Namespace) -> None:
 
 
 def cmd_phase2_holdout(study: Study, args: argparse.Namespace) -> None:
-    assert_phase2_frozen()
+    assert_phase2_frozen(study)
     assert_holdout_unlocked()
     phase2.assert_open(args.results, "holdout")
     p2 = load_phase2()
@@ -146,6 +146,7 @@ def cmd_phase2_holdout(study: Study, args: argparse.Namespace) -> None:
 
 def cmd_phase2_forward(study: Study, args: argparse.Namespace) -> None:
     assert_forward_unlocked()
+    assert_phase2_frozen(study)
     assert_holdout_unlocked()
     phase2.assert_open(args.results, "forward")
     p2 = load_phase2()

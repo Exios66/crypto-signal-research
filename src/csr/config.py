@@ -158,10 +158,13 @@ def is_forward_day(d: dt.date) -> bool:
     return d >= canonical_forward_start()
 
 
-def assert_phase2_frozen() -> None:
+def assert_phase2_frozen(study: Study | None = None) -> None:
     """Phase 2 runs on real data only after configs/phase2.toml is frozen at prereg-v2.
 
     The pre-registration is declared before the simulator sees any data; this keeps it so.
+    With ``study`` (every phase-2 step passes the Study it runs on, whichever file it was
+    loaded from), its signal sections must also equal the prereg-v1 study config, which must
+    be readable. Without it (the data loaders' guard) only the phase-2 config is checked.
     """
     if not prereg2_tag_exists():
         raise Phase2Locked(f"git tag {PREREG2_TAG} not found: freeze PREREGISTRATION_PHASE2.md "
@@ -177,7 +180,11 @@ def assert_phase2_frozen() -> None:
     if changed:
         log.warning("configs/phase2.toml sections changed since %s: %s; list them under "
                     "Deviations in PREREGISTRATION_PHASE2.md", PREREG2_TAG, changed)
-    _check_study_config(Phase2Locked, SIGNAL_SECTIONS)
+    if study is not None:
+        if tagged_config() is None:
+            raise Phase2Locked(f"configs/study.toml cannot be read at tag {PREREG_TAG}: phase 2 "
+                               "trades phase 1's registered predictions and needs that tag.")
+        _check_study_config(Phase2Locked, SIGNAL_SECTIONS, current=study.raw)
 
 
 def assert_forward_unlocked() -> None:
@@ -203,17 +210,24 @@ def assert_holdout_unlocked() -> None:
 SIGNAL_SECTIONS = ("window", "data", "labels", "features", "cv", "models")
 
 
-def _check_study_config(error: type[Exception], fixed: tuple[str, ...] = ("window",)) -> None:
-    """configs/study.toml against prereg-v1: the ``fixed`` sections must match; other changes
-    are logged as deviations."""
+def working_study_config() -> dict[str, Any]:
+    """configs/study.toml as it is in the working tree."""
+    with open(DEFAULT_CONFIG, "rb") as f:
+        return tomllib.load(f)
+
+
+def _check_study_config(error: type[Exception], fixed: tuple[str, ...] = ("window",),
+                        current: dict[str, Any] | None = None) -> None:
+    """A study config (``current``; default configs/study.toml) against prereg-v1: the
+    ``fixed`` sections must match; other changes are logged as deviations."""
     frozen = tagged_config()
     if frozen is not None:
-        with open(DEFAULT_CONFIG, "rb") as f:
-            current = tomllib.load(f)
+        if current is None:
+            current = working_study_config()
         for section in fixed:
             if frozen.get(section) != current.get(section):
-                raise error(f"configs/study.toml [{section}] differs from the prereg-v1 version.")
+                raise error(f"study config [{section}] differs from the prereg-v1 configs/study.toml.")
         changed = sorted(k for k in set(frozen) | set(current) if frozen.get(k) != current.get(k))
         if changed:
-            log.warning("configs/study.toml sections changed since %s: %s; list them under "
+            log.warning("study config sections changed since %s: %s; list them under "
                         "Deviations in PREREGISTRATION.md", PREREG_TAG, changed)

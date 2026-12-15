@@ -184,9 +184,10 @@ synthetic data only before `prereg-v2`. It settles these points that §2–§6 l
     keeps every value exactly, so the holdout and forward check recomputes the same winner.
 14. **Tag check.** If `prereg-v2` exists but `configs/phase2.toml` cannot be read at it,
     phase 2 refuses to run. Phase 2 trades phase 1's predictions unchanged, so every
-    phase-2 step also checks `configs/study.toml` against `prereg-v1`: a change to a section
-    that makes those predictions (`window`, `data`, `labels`, `features`, `cv`, `models`)
-    refuses, and any other changed section is logged as a deviation.
+    phase-2 step also checks the study config it runs on (whichever file it was loaded
+    from) against `configs/study.toml` at `prereg-v1`, which must be readable: a change to a
+    section that makes those predictions (`window`, `data`, `labels`, `features`, `cv`,
+    `models`) refuses, and any other changed section is logged as a deviation.
 
 ## 9. Deviations
 
