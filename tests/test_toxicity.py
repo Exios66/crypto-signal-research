@@ -86,6 +86,19 @@ def test_vpin_uses_completed_buckets_only():
     assert v[99:] == pytest.approx(1.0)
 
 
+def test_vpin_ignores_flow_before_a_bucket_size_exists():
+    """The warm-up day has no previous-day volume; its (all-sell) flow must not enter the
+    first buckets of the next day (all buys)."""
+    n = 200
+    df = pl.DataFrame({"volume": np.full(2 * n, 1.0),
+                       "buy_vol": np.r_[np.zeros(n), np.ones(n)],
+                       "sell_vol": np.r_[np.ones(n), np.zeros(n)],
+                       "prev_vol_day": np.r_[np.full(n, np.nan), np.full(n, 100.0)]})
+    v = tox.vpin(df, n_buckets=50)
+    assert np.isnan(v[:n]).all()
+    assert v[n + 99:] == pytest.approx(1.0)
+
+
 def _write_days(tmp_path, monkeypatch, n_days):
     monkeypatch.setenv("QDATA_ROOT", str(tmp_path / "qd"))
     tr = make_trades(n_days, 6000, seed=3, start=D0)
@@ -164,6 +177,16 @@ def test_selection_gain_is_zero_for_a_random_score():
     # a score that knows the markout picks the bad fills
     good = tox.skip_rule(d.with_columns((-pl.col("m_30s")).alias("score")), 30, reps=500).row(0, named=True)
     assert good["selection_ci_lo"] > 0
+
+
+def test_fills_without_a_score_are_posted():
+    """No score (a needed feature is missing) means no skip decision: the fill is kept."""
+    d = pl.DataFrame({"date": [D0] * 4, "m_30s": [-5.0, -5.0, 1.0, 1.0],
+                      "score": [float("nan"), None, -1.0, 2.0]}).with_columns(
+        pl.lit(0.0).alias("thr_q50"), pl.lit(0.0).alias("thr_q80"), pl.lit(0.0).alias("thr_q90"))
+    r = tox.skip_rule(d, 30, reps=50).row(0, named=True)
+    assert r["kept_share"] == pytest.approx(0.75)
+    assert r["markout_kept_bps"] == pytest.approx((-5 - 5 + 1) / 3)
 
 
 def test_flow_is_bounded_and_zero_after_quiet_spell():

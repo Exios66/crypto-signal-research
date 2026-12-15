@@ -189,7 +189,9 @@ def vpin(df: pl.DataFrame, n_buckets: int = VPIN_BUCKETS) -> np.ndarray:
     volume / n_buckets; bars are assigned whole to the bucket their cumulative volume ends in."""
     size = df["prev_vol_day"].to_numpy() / n_buckets
     vol, buy, sell = (df[c].to_numpy() for c in ("volume", "buy_vol", "sell_vol"))
-    u = np.where(np.isfinite(size) & (size > 0), vol / np.where(size > 0, size, 1.0), 0.0)
+    ok = np.isfinite(size) & (size > 0)
+    u = np.where(ok, vol / np.where(ok, size, 1.0), 0.0)
+    buy, sell = np.where(ok, buy, 0.0), np.where(ok, sell, 0.0)   # no bucket size: no flow counted
     cum = np.cumsum(u)
     bucket = np.floor(cum).astype(np.int64)
     nb = int(bucket.max()) + 1 if bucket.size else 0
@@ -373,7 +375,8 @@ def skip_rule(scored: pl.DataFrame, h: int, fee_bps: float = MAKER_FEE_BPS,
     rows = []
     d = scored.filter(pl.col(f"m_{h}s").is_finite())
     for q in (50, 80, 90):
-        keep = pl.col("score") <= pl.col(f"thr_q{q}")
+        # a fill with no score (a feature it needs is missing) is posted as usual
+        keep = (pl.col("score").fill_nan(None) <= pl.col(f"thr_q{q}")).fill_null(True)
         m = pl.col(f"m_{h}s")
         per_day = d.group_by("date").agg(
             pl.len().alias("fills"), keep.sum().alias("kept"),
