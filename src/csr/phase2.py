@@ -396,6 +396,16 @@ def assert_open(results: Path, step: str) -> None:
         raise SelectionFrozen(f"the phase-2 {step} test has run; it runs once")
 
 
+def freeze_selection(p2: dict, results: Path, step: str) -> dict:
+    """Check the selection and write ``selection.lock``. Runs before a holdout or forward step
+    computes anything, so no result of those days can exist while the selection is open."""
+    out = results / "phase2"
+    sel = json.loads((out / "selection.json").read_text())
+    _check_selection(p2, out, sel)
+    _lock(out, sel, step)
+    return sel
+
+
 def search(study: Study, p2: dict, results: Path) -> dict:
     """Development days: every variant, logged against the budget; then the selection."""
     out = results / "phase2"
@@ -425,9 +435,7 @@ def holdout(study: Study, p2: dict, results: Path) -> dict:
     guard("holdout")
     out = results / "phase2"
     assert_open(results, "holdout")
-    sel = json.loads((out / "selection.json").read_text())
-    _check_selection(p2, out, sel)
-    _lock(out, sel, "holdout")
+    sel = freeze_selection(p2, results, "holdout")
     grid = variant_grid(p2)
     daily = run_grid(study, p2, "holdout", grid, history_segments=("dev",))
     _write(daily, out / "holdout_daily.csv")
@@ -445,9 +453,7 @@ def forward(study: Study, p2: dict, results: Path) -> dict:
     guard("forward")
     out = results / "phase2"
     assert_open(results, "forward")
-    sel = json.loads((out / "selection.json").read_text())
-    _check_selection(p2, out, sel)
-    _lock(out, sel, "forward")
+    sel = freeze_selection(p2, results, "forward")
     pair = [sel["selected"], sel["baseline"]]
     pair = [dict(t) for t in {tuple(sorted(v.items())) for v in pair}]
     daily = run_grid(study, p2, "forward", pair, history_segments=("dev", "holdout"))

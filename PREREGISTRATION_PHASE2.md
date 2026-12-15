@@ -172,9 +172,9 @@ synthetic data only before `prereg-v2`. It settles these points that §2–§6 l
 11. **Paired test.** The bootstrap resamples days independently (seed 20261207). A day
     on which a variant has no row (no threshold yet; not expected on the holdout or the
     forward window) counts as zero P&L for it.
-12. **Selection is final.** Before the holdout or forward step evaluates anything, it
-    checks that `selection.json` holds the development winner of the logged grid and the
-    registered baseline, then writes `selection.lock`. Once the lock or any holdout or
+12. **Selection is final.** Before the holdout or forward step reads, builds or evaluates
+    anything for its days, it checks that `selection.json` holds the development winner of
+    the logged grid and the registered baseline, then writes `selection.lock`. Once the lock or any holdout or
     forward output exists, the development search refuses to run. A retry after a failed
     step must carry the locked selection. The holdout and forward tests each run once. A
     closed step refuses before it rebuilds any input, prediction or feature.
@@ -182,9 +182,10 @@ synthetic data only before `prereg-v2`. It settles these points that §2–§6 l
     daily P&L) cannot be selected; if no eligible variant has a finite Sharpe, selection
     stops with an error.
 14. **Tag check.** If `prereg-v2` exists but `configs/phase2.toml` cannot be read at it,
-    phase 2 refuses to run. Phase 2 trades phase 1's predictions, so every phase-2 step
-    also applies phase 1's `configs/study.toml` rule against `prereg-v1`: a changed
-    `[window]` refuses, and any other changed section is logged as a deviation.
+    phase 2 refuses to run. Phase 2 trades phase 1's predictions unchanged, so every
+    phase-2 step also checks `configs/study.toml` against `prereg-v1`: a change to a section
+    that makes those predictions (`window`, `data`, `labels`, `features`, `cv`, `models`)
+    refuses, and any other changed section is logged as a deviation.
 
 ## 9. Deviations
 

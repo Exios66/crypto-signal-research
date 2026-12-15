@@ -177,7 +177,7 @@ def assert_phase2_frozen() -> None:
     if changed:
         log.warning("configs/phase2.toml sections changed since %s: %s; list them under "
                     "Deviations in PREREGISTRATION_PHASE2.md", PREREG2_TAG, changed)
-    _check_study_config(Phase2Locked)
+    _check_study_config(Phase2Locked, SIGNAL_SECTIONS)
 
 
 def assert_forward_unlocked() -> None:
@@ -198,15 +198,21 @@ def assert_holdout_unlocked() -> None:
     _check_study_config(HoldoutLocked)
 
 
-def _check_study_config(error: type[Exception]) -> None:
-    """configs/study.toml against prereg-v1: the window must match; other changes are logged
-    as deviations. Phase 2 trades phase 1's predictions, so it applies the same rule."""
+# The study.toml sections that make phase 1's predictions. Phase 2 trades those predictions
+# as registered ("unchanged", configs/phase2.toml), so it refuses if any of them moved.
+SIGNAL_SECTIONS = ("window", "data", "labels", "features", "cv", "models")
+
+
+def _check_study_config(error: type[Exception], fixed: tuple[str, ...] = ("window",)) -> None:
+    """configs/study.toml against prereg-v1: the ``fixed`` sections must match; other changes
+    are logged as deviations."""
     frozen = tagged_config()
     if frozen is not None:
         with open(DEFAULT_CONFIG, "rb") as f:
             current = tomllib.load(f)
-        if frozen["window"] != current["window"]:
-            raise error("configs/study.toml [window] differs from the prereg-v1 version.")
+        for section in fixed:
+            if frozen.get(section) != current.get(section):
+                raise error(f"configs/study.toml [{section}] differs from the prereg-v1 version.")
         changed = sorted(k for k in set(frozen) | set(current) if frozen.get(k) != current.get(k))
         if changed:
             log.warning("configs/study.toml sections changed since %s: %s; list them under "

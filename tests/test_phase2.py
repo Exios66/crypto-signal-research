@@ -310,3 +310,47 @@ def test_closed_steps_refuse_before_rebuilding_anything(monkeypatch, tmp_path, s
     monkeypatch.setattr(pipeline.phase2, "build_inputs", rebuilt)
     with pytest.raises(phase2.SelectionFrozen):
         getattr(pipeline, cmd)(None, Namespace(segment=step, results=tmp_path))
+
+
+@pytest.mark.parametrize("section", config.SIGNAL_SECTIONS)
+def test_phase2_refuses_a_changed_signal_section(monkeypatch, section):
+    """Phase 2 trades phase 1's predictions unchanged: any section that makes them is fixed."""
+    import tomllib
+    with open(config.DEFAULT_CONFIG, "rb") as f:
+        study_cfg = tomllib.load(f)
+    moved = {**study_cfg, section: {"changed": True}}
+    monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: True)
+    monkeypatch.setattr(config, "tagged_config", lambda repo=None, tag=None, path="configs/study.toml":
+                        config.load_phase2() if path.endswith("phase2.toml") else moved)
+    with pytest.raises(Phase2Locked, match=rf"\[{section}\] differs"):
+        config.assert_phase2_frozen()
+    other = {**study_cfg, "metrics": {"changed": True}}     # not a signal section: logged only
+    monkeypatch.setattr(config, "tagged_config", lambda repo=None, tag=None, path="configs/study.toml":
+                        config.load_phase2() if path.endswith("phase2.toml") else other)
+    config.assert_phase2_frozen()
+
+
+@pytest.mark.parametrize(("cmd", "step"), [("cmd_phase2_holdout", "holdout"),
+                                           ("cmd_phase2_forward", "forward")])
+def test_interrupted_run_has_already_frozen_the_selection(monkeypatch, tmp_path, cmd, step):
+    """The lock is written before the step builds or evaluates anything for its days, so a
+    run that stops part way (here: at its first data step) still ends the search."""
+    import csr.pipeline as pipeline
+    unlock(monkeypatch)
+    monkeypatch.setenv(config.FORWARD_ENV, "1")
+    out = tmp_path / "phase2"
+    out.mkdir()
+    (out / "selection.json").write_text(json.dumps({"selected_key": "A", "baseline_key": "B"}))
+    monkeypatch.setattr(phase2, "_check_selection", lambda p2, out, sel: None)
+
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+    for name in ("cmd_data", "build_features"):
+        monkeypatch.setattr(pipeline, name, interrupted)
+    monkeypatch.setattr(pipeline.evaluate, "run", interrupted)
+    monkeypatch.setattr(pipeline.phase2, "build_inputs", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        getattr(pipeline, cmd)(Namespace(holdout_days=[]), Namespace(segment=step, results=tmp_path))
+    assert json.loads((out / phase2.LOCK).read_text())["locked_by"] == step
+    with pytest.raises(phase2.SelectionFrozen):
+        phase2.assert_open(tmp_path, "search")
