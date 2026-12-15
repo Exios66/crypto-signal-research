@@ -2,6 +2,7 @@
 budget, selection on development rows only, the paired test, and the locks."""
 
 import datetime as dt
+import json
 from argparse import Namespace
 
 import numpy as np
@@ -27,15 +28,22 @@ def small_p2() -> dict:
     n = 1 * len(H) * 3 * 3 * 2 * 2
     return {**p2, "signal": {**p2["signal"], "horizons_s": H},
             "grid": {**p2["grid"], "symbols": ["BTCUSDT"], "variant_budget": n},
-            "selection": {**p2["selection"], "min_trades": 1},
+            # one scored development day in the synthetic study: every Sharpe is NaN (and is
+            # never selected), so the plumbing is exercised with a metric defined on one day
+            "selection": {**p2["selection"], "min_trades": 1, "metric": "mean_net_bps"},
             "evaluation": {**p2["evaluation"], "bootstrap_reps": 500,
                            "baseline": {**p2["evaluation"]["baseline"], "horizon_s": 30}}}
 
 
+def _tagged(repo=None, tag=None, path="configs/study.toml"):
+    """phase2.toml as tagged = the working tree's; no tagged study.toml (phase-1 check skipped)."""
+    return config.load_phase2() if path.endswith("phase2.toml") else None
+
+
 def freeze(monkeypatch):
-    """As if prereg-v2 were tagged (no tagged config to compare against)."""
+    """As if prereg-v2 were tagged on the working tree's phase-2 config."""
     monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: True)
-    monkeypatch.setattr(config, "tagged_config", lambda *a, **k: None)
+    monkeypatch.setattr(config, "tagged_config", _tagged)
 
 
 def unlock(monkeypatch):
@@ -77,7 +85,9 @@ def test_phase2_dev_holdout_end_to_end(study, tmp_path, monkeypatch):
     cmd_eval(study, args)
     cmd_search(study, args)          # phase 1, for the equivalence check and N = 204
     p2 = small_p2()
-    with pytest.raises(Phase2Locked, match="prereg-v2"):   # every step, not just the CLI
+    # every step refuses, not just the CLI (and whether or not this clone has the real tag)
+    monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: False)
+    with pytest.raises(Phase2Locked, match="prereg-v2"):
         phase2.build_inputs(study, p2, "dev", study.dev_days)
     freeze(monkeypatch)
     phase2.build_inputs(study, p2, "dev", study.dev_days)
@@ -116,7 +126,20 @@ def test_phase2_dev_holdout_end_to_end(study, tmp_path, monkeypatch):
     unlock(monkeypatch)
     cmd_holdout(study, Namespace(segment="holdout", results=res))
     phase2.build_inputs(study, p2, "holdout", study.holdout_days)
+    # a selection edited to another logged variant is refused before anything is evaluated
+    sel_path = out / "selection.json"
+    good = sel_path.read_text()
+    other = next(v for v in phase2.variant_grid(p2) if phase2.variant_key(p2, v) != sel["selected_key"])
+    sel_path.write_text(json.dumps({**sel, "selected": other,
+                                    "selected_key": phase2.variant_key(p2, other)}))
+    with pytest.raises(ValueError, match="development winner"):
+        phase2.holdout(study, p2, res)
+    assert not (out / phase2.LOCK).exists() and not (out / "holdout_daily.csv").exists()
+    sel_path.write_text(good)
     test = phase2.holdout(study, p2, res)
+    assert json.loads((out / phase2.LOCK).read_text())["selected_key"] == sel["selected_key"]
+    with pytest.raises(phase2.SelectionFrozen, match="runs once"):
+        phase2.holdout(study, p2, res)
     hv = pl.read_csv(out / "holdout_variants.csv")
     assert hv.height == 72 and set(hv["segment"]) == {"holdout"}
     assert test["n_days"] == 1 and len(test["diff_ci_bps"]) == 2
@@ -209,3 +232,43 @@ def test_derived_forward_tables_need_the_forward_lock(monkeypatch):
         load_features("forward", "BTCUSDT", "futures")
     with pytest.raises(Phase2Locked, match=config.FORWARD_ENV):
         phase2.guard("dev", "forward")
+
+
+def _summary(rows):
+    return pl.DataFrame(rows).with_columns(pl.lit("dev").alias("segment"))
+
+
+def test_selection_never_picks_an_undefined_sharpe():
+    p2 = {**small_p2(), "selection": config.load_phase2()["selection"] | {"min_trades": 1}}
+    base = {k: v for k, v in p2["evaluation"]["baseline"].items()}
+    s = _summary([{**base, "execution": "maker_entry", "trades": 50, "sharpe_net": float("nan")},
+                  {**base, "trades": 50, "sharpe_net": 0.3},
+                  {**base, "execution": "maker_both", "trades": 0, "sharpe_net": 9.0}])
+    assert phase2._winner(p2, s)["sharpe_net"] == 0.3
+    with pytest.raises(ValueError, match="finite"):
+        phase2._winner(p2, s.filter(pl.col("sharpe_net") != 0.3))
+
+
+@pytest.mark.parametrize("seen", phase2._EVALUATED)
+def test_search_refuses_once_any_evaluation_has_started(study, tmp_path, monkeypatch, seen):
+    freeze(monkeypatch)
+    out = tmp_path / "phase2"
+    out.mkdir()
+    (out / seen).write_text("{}")
+    with pytest.raises(phase2.SelectionFrozen):
+        phase2.search(study, small_p2(), tmp_path)
+
+
+def test_lock_lets_a_retry_through_only_with_the_same_selection(tmp_path):
+    sel = {"selected_key": "a", "baseline_key": "b"}
+    phase2._lock(tmp_path, sel, "holdout")
+    phase2._lock(tmp_path, sel, "forward")          # same selection: allowed
+    with pytest.raises(phase2.SelectionFrozen, match="frozen by holdout"):
+        phase2._lock(tmp_path, {**sel, "selected_key": "c"}, "forward")
+
+
+def test_unreadable_tagged_config_refuses_phase2(monkeypatch):
+    monkeypatch.setattr(config, "prereg2_tag_exists", lambda repo=None: True)
+    monkeypatch.setattr(config, "tagged_config", lambda *a, **k: None)
+    with pytest.raises(Phase2Locked, match="cannot be read"):
+        config.assert_phase2_frozen()
