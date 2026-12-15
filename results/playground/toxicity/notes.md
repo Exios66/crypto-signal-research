@@ -80,7 +80,7 @@ rule makes this partly mechanical: a buy fills only when price trades through it
 - Fills in volatile, wide-proxy moments are **more** adverse.
   - rv_60s: IC +0.035 BTC, +0.025 ETH.
   - spread_ticks: +0.023 on both.
-- VPIN carries a little at 5 s (+0.011, +0.012) and nothing from 30 s on.
+- VPIN carries a little at 5 s (+0.011, +0.010) and nothing from 30 s on.
 - Trade intensity and large-trade counts carry nothing useful.
 
 **Longer horizons (60–300 s).**
@@ -149,6 +149,11 @@ cost, so not worth an extra rule.
     day's prices. Training now uses only markouts that ended before the test day.
   - A missing book-depth file would have carried the previous day's last snapshot all
     day; snapshots now expire after 2 minutes. No file was missing in this run.
+  - VPIN put the warm-up day's flow into the first volume bucket, so it leaked into the
+    first scored day. Flow before a bucket size exists is now ignored; VPIN ICs moved by
+    at most 0.0015 (ETH 5 s: +0.012 to +0.010).
+  - A test fill with no score (a feature it needs is missing) counted as skipped; it is
+    now posted as usual. Skip-rule figures moved in the fourth decimal at most.
 
 ## Caveats
 
