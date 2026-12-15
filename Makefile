@@ -13,7 +13,7 @@ export QDATA_ROOT
 all: data spreads features eval search report  ## the whole development-day study
 
 help:             ## list targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
 
 setup:            ## Python 3.12 environment with pinned dependencies (uv.lock)
 	uv sync --locked
